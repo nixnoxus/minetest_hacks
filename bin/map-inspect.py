@@ -10,6 +10,7 @@ import sys
 import sqlite3
 import struct
 import zstandard
+from PIL import Image, ImageColor #, ImageDraw, ImageFont
 
 MAP_BLOCKSIZE = 16
 
@@ -62,6 +63,12 @@ class Vec:
         self.x = x
         self.y = y
         self.z = z
+
+    @staticmethod
+    def by_string(string:str):
+        m = re.search(r'^\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*$', string)
+        assert m
+        return __class__(int(m.group(1)), int(m.group(2)), int(m.group(3)))
 
     #def __str__(self):
     #    return f"({self.x}, {self.y}, {self.z})"
@@ -151,17 +158,7 @@ class Vector(Vec): # ~ MapBlock
         elif isinstance(block_pos, Vec):
             self._by_vec(block_pos)
         elif type(block_pos) == str:
-            m = re.search(r'^\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*$', block_pos)
-            assert m
-            self._by_vec(Vec \
-                ( int(m.group(1)) // MAP_BLOCKSIZE
-                , int(m.group(2)) // MAP_BLOCKSIZE
-                , int(m.group(3)) // MAP_BLOCKSIZE
-                ))
-            self.pos = (int(m.group(1)) % MAP_BLOCKSIZE) * (MAP_BLOCKSIZE**0) \
-                +  (int(m.group(2)) % MAP_BLOCKSIZE) * (MAP_BLOCKSIZE**1) \
-                +  (int(m.group(3)) % MAP_BLOCKSIZE) * (MAP_BLOCKSIZE**2)
-            #print(self.__dict__)
+            self._by_node_pos(Vec.by_string(block_pos))
         else:
             raise ValueError(f"unsupported type: {type(block_pos)}")
 
@@ -174,6 +171,15 @@ class Vector(Vec): # ~ MapBlock
         self.pos = None
 
         assert_eq(self.block_pos, self.vec2pos(), "block_pos")
+
+    def _by_node_pos(self, vec:Vec):
+        self.x = vec.x // MAP_BLOCKSIZE
+        self.y = vec.y // MAP_BLOCKSIZE
+        self.z = vec.z // MAP_BLOCKSIZE
+        self.block_pos = self.vec2pos()
+        self.pos = (vec.x % MAP_BLOCKSIZE) * (MAP_BLOCKSIZE**0) \
+            +  (vec.y % MAP_BLOCKSIZE) * (MAP_BLOCKSIZE**1) \
+            +  (vec.z % MAP_BLOCKSIZE) * (MAP_BLOCKSIZE**2)
 
     def _by_vec(self, vec:Vec):
         self.x = vec.x
@@ -207,12 +213,13 @@ class Vector(Vec): # ~ MapBlock
 
         return int64(self.z * 16777216 + self.y * 4096 + self.x)
 
-    def node_pos(self, pos:int = None):
-        pos = pos or self.pos or 0
+    def node_pos(self, ipos:int = None):
+        ipos = ipos or self.pos or 0
+        v = Node.i2v(ipos)
         return Vec \
-            ( self.x * MAP_BLOCKSIZE + int(pos // (MAP_BLOCKSIZE**0)) % MAP_BLOCKSIZE
-            , self.y * MAP_BLOCKSIZE + int(pos // (MAP_BLOCKSIZE**1)) % MAP_BLOCKSIZE
-            , self.z * MAP_BLOCKSIZE + int(pos // (MAP_BLOCKSIZE**2)) % MAP_BLOCKSIZE
+            ( self.x * MAP_BLOCKSIZE + v.x
+            , self.y * MAP_BLOCKSIZE + v.y
+            , self.z * MAP_BLOCKSIZE + v.z
             )
 
 
@@ -221,6 +228,20 @@ class Node:
         self.name = name
         self.param1 = param1
         self.param2 = param2
+
+    @staticmethod
+    def i2v(i:int):
+        return Vec \
+            ( i % MAP_BLOCKSIZE
+            , i // MAP_BLOCKSIZE**1 % MAP_BLOCKSIZE
+            , i // MAP_BLOCKSIZE**2 % MAP_BLOCKSIZE
+            )
+    @staticmethod
+    def v2i(v:Vec):
+        return v.x \
+            + v.y * MAP_BLOCKSIZE**1 \
+            + v.z * MAP_BLOCKSIZE**2
+
 
 class Object:
     def __init__(self, pos, name, data=None, hp=None, velocity=None, yaw=None, version2=None, pitch=None, roll=None):
@@ -701,7 +722,6 @@ class Map:
     def __init__(self, sqlite_file, args):
         self.db = sqlite3.connect(sqlite_file)
         self.db.row_factory = sqlite3.Row
-
         cur = self.db.cursor()
         res = cur.execute("PRAGMA table_info(`blocks`)")
         rows = res.fetchall()
@@ -762,22 +782,34 @@ class Map:
             return ("SELECT `x`, `y`, `z`, `data` FROM `blocks` WHERE `x` == ? AND `y` == ? AND `z` == ?", (v.x, v.y, v.z,))
 
     @staticmethod
-    def sel_block_range(v_min:str = None, v_max:str = None):
+    def sel_block_range(node_v_min = None, node_v_max = None):
         where_and = []
         args = []
-        def add_where_v(v_str, op):
+        def add_where_v(v, op):
+            if v is None:
+                return
+            elif type(v) == str:
+                v = Vec.by_string(v)
+
+            assert isinstance(v, Vec)
+
             def add_where_n(col, op, n_str):
                 if n_str == "": return
                 where_and.append(f"`{col}` {op} ?")
                 args.append(int(n_str))
-            m = re.search(r'^\s*(-?\d+|)\s*,\s*(-?\d+|)\s*,\s*(-?\d+|)\s*$', v_str)
-            assert m
-            add_where_n("x", op, m.group(1))
-            add_where_n("y", op, m.group(2))
-            add_where_n("z", op, m.group(3))
-        if v_min is not None: add_where_v(v_min, ">=")
-        if v_max is not None: add_where_v(v_max, "<=")
+
+            add_where_n("x", op, v.x // MAP_BLOCKSIZE)
+            add_where_n("y", op, v.y // MAP_BLOCKSIZE)
+            add_where_n("z", op, v.z // MAP_BLOCKSIZE)
+
+        add_where_v(node_v_min, ">=")
+        add_where_v(node_v_max, "<=")
         return ("SELECT `x`, `y`, `z`, `data` FROM `blocks` WHERE " + " AND ".join(where_and), (*args,))
+
+    def get_block(self, v:Vec):
+        cur = self.db.cursor()
+        row = next(cur.execute(*__class__.sel_block(v)))
+        return __class__.row2block(row)
 
     def iter_blocks(self):
         cur = self.db.cursor()
@@ -785,8 +817,7 @@ class Map:
         if len(self.vectors) > 0:
             for v in self.vectors:
                 for v in v.radius(self.args.radius):
-                    for row in cur.execute(*__class__.sel_block(v)):
-                        yield __class__.row2block(row)
+                    yield self.get_block(v)
         elif self.args.min_node_pos or self.args.max_node_pos:
             for row in cur.execute(*__class__.sel_block_range(self.args.min_node_pos, self.args.max_node_pos)):
                 yield __class__.row2block(row)
@@ -796,8 +827,16 @@ class Map:
 
     def iter_nodes(self):
         for block in self.iter_blocks():
-            for pos in filter(lambda pos: True, range(0, 4096)):
-                yield block, pos
+            yield block, self.iter_block_nodes(block)
+
+    def iter_block_nodes(self, block):
+        for pos in filter(lambda pos: True, range(0, 4096)):
+            yield pos
+
+    def iter_block_nodes_2d(self, block:Block, ordinate:str, val):
+        for pos in self.iter_block_nodes(block):
+            if getattr(block.vector.node_pos(pos), ordinate) == val:
+                yield pos
 
     def get_short_key(self, i:int) -> str:
         return str(self.short_keys[i] if i < len(self.short_keys) else i)
@@ -838,25 +877,94 @@ class Map:
                 cb_mark_vector(self.node_vecs[i], self.get_short_key(i))
         self.visualize(cb_mark_vectors)
 
+    def png(self, file, colors:dict):
+        # see https://github.com/luanti-org/luanti/blob/0.4.17/util/minetestmapper.py
+
+        ordinate = 'y'
+        if len(self.args.node_pos):
+            block = Vector(self.args.node_pos[0])
+            value = getattr(block.node_pos(), ordinate)
+            x_min = (block.node_pos().x // MAP_BLOCKSIZE - self.args.radius) * MAP_BLOCKSIZE
+            z_min = (block.node_pos().z // MAP_BLOCKSIZE - self.args.radius) * MAP_BLOCKSIZE
+            width = (1 + 2 * self.args.radius) * MAP_BLOCKSIZE
+            heigth = width
+        else:
+            #                                   /<ebene~node.Y>/<X>/<Y>/<ZOOM:9~1>
+            # http://95.216.33.49:8082/api/tile/0/5/0/9?_=1792699159844
+            m = re.search(r'[-/](-?\d+)[-/](-?\d+)[-/](-?\d+)[-/](9)\.png$', file)
+            assert m
+
+            width = 256
+            heigth = width
+
+            value = int(m.group(1))
+            x_min = int(m.group(2)) * width
+            z_min = int(m.group(3)) * heigth
+
+            self.args.min_node_pos = Vec(x_min, value, z_min)
+            self.args.max_node_pos = Vec(x_min + width - 1, value, z_min + heigth -1)
+
+        border = 0
+        bgcolor = ImageColor.getrgb("#000000")
+        img = Image.new("RGB", (width + 2 * border, heigth + 2 * border), bgcolor)
+        pix = img.load()
+
+        print(f"size {width} {heigth} | offset {x_min} {value} {z_min} | {file}")
+        unknown_names = []
+
+        for block in self.iter_blocks():
+            for ipos in self.iter_block_nodes_2d(block, ordinate, value):
+                name = block.id2name[block.get_param0(ipos)]
+                if name == 'air':
+                    i = ipos
+                    b = block
+                    while name == "air":
+                        v = Node.i2v(i)
+                        if v.y > 0:
+                            i -= MAP_BLOCKSIZE
+                        else:
+                            b = self.get_block(b.vector.offset(Vec(0,-1,0)))
+                            i = Node.v2i(v.offset(Vec(0,-1%MAP_BLOCKSIZE,0)))
+                            assert Node.i2v(ipos).x == Node.i2v(i).x
+                            assert Node.i2v(ipos).z == Node.i2v(i).z
+                        name = b.id2name[b.get_param0(i)]
+
+                if not name in colors:
+                    if name not in unknown_names:
+                        unknown_names.append(name)
+                    name = "unknown"
+
+                npos = block.vector.node_pos(ipos)
+                x = npos.x - x_min + border
+                z = heigth - 1 - (npos.z - z_min) + border
+                #print(f"pix {npos.x} {npos.z} -> {x} {z}")
+                pix[x, z] = colors[name]
+
+        img.save(file)
+
+        if unknown_names:
+            logging.warning("unknown nodes: %s", unknown_names)
+
     def view_ordinate(self, ordinate:str):
         names = []
         count = {}
         v2c = {}
-        filter_o = getattr(Vector(self.args.node_pos[0]).node_pos(), ordinate)
-        for block, pos in self.iter_nodes():
-            if filter_o != getattr(block.vector.node_pos(pos), ordinate): continue
-            id = block.get_param0(pos)
-            name = block.id2name[id]
-            if name != 'air':
-                if not name in names:
-                    names.append(name)
-                    count[name] = 1
-                else:
-                    count[name] +=1
-                c = self.get_short_key(names.index(name))
-                v = block.vector.node_pos(pos)
-                self.node_stat.add(v)
-                v2c[v] = c
+
+        value = getattr(Vector(self.args.node_pos[0]).node_pos(), ordinate)
+        for block in self.iter_blocks():
+            for pos in self.iter_block_nodes_2d(block, ordinate, value):
+                id = block.get_param0(pos)
+                name = block.id2name[id]
+                if name != 'air':
+                    if not name in names:
+                        names.append(name)
+                        count[name] = 1
+                    else:
+                        count[name] +=1
+                    c = self.get_short_key(names.index(name))
+                    v = block.vector.node_pos(pos)
+                    self.node_stat.add(v)
+                    v2c[v] = c
 
         for name in names:
             print(f"{self.get_short_key(names.index(name)):3s} {count[name]:5d} {name}")
@@ -1047,7 +1155,10 @@ if __name__ == "__main__":
      $ {call} --spawners mobs_mc:skeleton -- ~/.minetest/worlds/mcl-test/map.sqlite
      $ {call} --item mcl_nether:netherite_upgrade_template -- ~/.minetest/worlds/mcl-test/map.sqlite
      $ {call} --object mcl_minecarts:minecart -- ~/.minetest/worlds/mcl-test/map.sqlite
-     $ {call} --radius 0 /dev/shm/server_*_30002/map.sqlite 0,0,0 --view
+     $ {call} --radius 0 /dev/shm/server_*_30002/map.sqlite 0,0,0 --view y
+     $ {call} --radius 0 /dev/shm/server_*_30002/map.sqlite \
+        --colors ../mineclonia.upstream/tools/colors.txt \
+        --png map-0-0-0-9.png
     """)
     a.add_argument('-v', '--verbose', action='store_true', help="show info messages")
     a.add_argument('-d', '--debug', action='store_true', help="show debug and info messages")
@@ -1059,6 +1170,8 @@ if __name__ == "__main__":
 
     a.add_argument('--min-node-pos', help=f"min. node position (i.e.: ,-62,)")
     a.add_argument('--max-node-pos', help=f"max. node position (i.e.: ,160,)")
+    a.add_argument('--colors', type=argparse.FileType('r'), help=f"colors.txt")
+    a.add_argument('--png', help=f"map-<NODE.y>-<X>-<Z>-9.png")
 
     g = a.add_argument_group("query options")
     x = g.add_mutually_exclusive_group()
@@ -1100,6 +1213,22 @@ if __name__ == "__main__":
         map.find_timers()
     elif args.view:
         map.view_ordinate(args.view)
+        sys.exit(0)
+    elif args.png:
+        assert args.colors
+        with args.colors as f:
+            colors = { "unknown": (240,0,0) }
+            for line in f:
+                i = line.find('#')
+                if i > -1: line = line[0:i]
+                values = line.split()
+                if len(values) < 4: continue
+                identifier = values[0]
+                is_hex = next((False for c in identifier if c not in "0123456789abcdefABCDEF"), identifier != "")
+                if is_hex: identifier = int(identifier, 16)
+                colors[identifier] = (int(values[1]), int(values[2]), int(values[3]))
+
+        map.png(args.png, colors)
         sys.exit(0)
     else:
         #map.get_block_pos_stat()
