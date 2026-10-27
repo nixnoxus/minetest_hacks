@@ -11,6 +11,7 @@ import sqlite3
 import struct
 import zstandard
 from PIL import Image, ImageColor #, ImageDraw, ImageFont
+from aiohttp import web
 
 MAP_BLOCKSIZE = 16
 
@@ -770,6 +771,25 @@ class Map:
         else:
             self.short_keys = []
 
+        self.colors = \
+            { "unknown": [ 240,0,0 ]
+            , "air": [ 128,196,255 ]
+            }
+        if self.args.colors:
+            with self.args.colors as f:
+                if self.args.colors.name.endswith(".json"):
+                    self.colors |= json.load(f)
+                else:
+                    for line in f:
+                        i = line.find('#')
+                        if i > -1: line = line[0:i]
+                        values = line.split()
+                        if len(values) < 4: continue
+                        identifier = values[0]
+                        is_hex = next((False for c in identifier if c not in "0123456789abcdefABCDEF"), identifier != "")
+                        if is_hex: identifier = int(identifier, 16)
+                        self.colors[identifier] = [ int(values[1]), int(values[2]), int(values[3]) ]
+
     @staticmethod
     def row2block(row):
         return Block(Vec(row['x'], row['y'], row['z']), row['data'])
@@ -808,8 +828,8 @@ class Map:
 
     def get_block(self, v:Vec):
         cur = self.db.cursor()
-        row = next(cur.execute(*__class__.sel_block(v)))
-        return __class__.row2block(row)
+        for row in cur.execute(*__class__.sel_block(v)):
+            return __class__.row2block(row)
 
     def iter_blocks(self):
         cur = self.db.cursor()
@@ -877,7 +897,7 @@ class Map:
                 cb_mark_vector(self.node_vecs[i], self.get_short_key(i))
         self.visualize(cb_mark_vectors)
 
-    def png(self, file, colors:dict):
+    def png(self, file, ray=True):
         # see https://github.com/luanti-org/luanti/blob/0.4.17/util/minetestmapper.py
 
         ordinate = 'y'
@@ -899,7 +919,7 @@ class Map:
 
             value = int(m.group(1))
             x_min = int(m.group(2)) * width
-            z_min = int(m.group(3)) * heigth
+            z_min = 0 - heigth - int(m.group(3)) * heigth
 
             self.args.min_node_pos = Vec(x_min, value, z_min)
             self.args.max_node_pos = Vec(x_min + width - 1, value, z_min + heigth -1)
@@ -914,31 +934,36 @@ class Map:
 
         for block in self.iter_blocks():
             for ipos in self.iter_block_nodes_2d(block, ordinate, value):
-                name = block.id2name[block.get_param0(ipos)]
-                if name == 'air':
-                    i = ipos
-                    b = block
-                    while name == "air":
-                        v = Node.i2v(i)
-                        if v.y > 0:
-                            i -= MAP_BLOCKSIZE
-                        else:
-                            b = self.get_block(b.vector.offset(Vec(0,-1,0)))
-                            i = Node.v2i(v.offset(Vec(0,-1%MAP_BLOCKSIZE,0)))
-                            assert Node.i2v(ipos).x == Node.i2v(i).x
-                            assert Node.i2v(ipos).z == Node.i2v(i).z
-                        name = b.id2name[b.get_param0(i)]
+                node = block.get_node(ipos)
+                if node.name == 'air':
+                    if ray:
+                        i = ipos
+                        b = block
+                        while node.name == "air":
+                            v = Node.i2v(i)
+                            if v.y > 0:
+                                i -= MAP_BLOCKSIZE
+                            else:
+                                b = self.get_block(b.vector.offset(Vec(0,-1,0)))
+                                if not b: break
+                                i = Node.v2i(v.offset(Vec(0,-1%MAP_BLOCKSIZE,0)))
+                                assert Node.i2v(ipos).x == Node.i2v(i).x
+                                assert Node.i2v(ipos).z == Node.i2v(i).z
+                            node = b.get_node(i)
 
-                if not name in colors:
-                    if name not in unknown_names:
-                        unknown_names.append(name)
-                    name = "unknown"
+                if not node.name in self.colors:
+                    if node.name not in unknown_names:
+                        unknown_names.append(node.name)
+                    node = Node(name = "unknown", param1 = 0, param2 = 0)
 
                 npos = block.vector.node_pos(ipos)
                 x = npos.x - x_min + border
                 z = heigth - 1 - (npos.z - z_min) + border
                 #print(f"pix {npos.x} {npos.z} -> {x} {z}")
-                pix[x, z] = colors[name]
+                if type(self.colors[node.name][0]) == list:
+                    pix[x, z] = tuple(self.colors[node.name][node.param2][0:3])
+                else:
+                    pix[x, z] = tuple(self.colors[node.name][0:3])
 
         img.save(file)
 
@@ -1145,6 +1170,30 @@ class Map:
                 self.dump_node(block, t.pos)
 
 
+class Httpd:
+    def __init__(self, map, host, port):
+        self.map = map
+        app = web.Application()
+
+        app.add_routes(\
+            [ web.get(r'/', self.index)
+            , web.get(r'/tile/{y:-?\d+}/{x:-?\d+}/{z:-?\d+}/9', self.tile)
+            , web.static(r'/', os.path.join(os.path.dirname(__file__), "..", "htdocs"))
+            ])
+        web.run_app(app, host=host, port=port)
+
+    async def index(self, request):
+        raise web.HTTPFound('/map.html')
+
+    async def tile(self, request):
+        r = request.match_info
+        file = os.path.join(os.getenv("TMPDIR") or "/dev/shm", f"map-{r['y']}-{r['x']}-{r['z']}-9.png")
+        if not os.path.isfile(file):
+            self.map.png(file, ray=False)
+
+        with open(file, mode="rb") as f:
+            return web.Response(content_type="image/png", body=f.read())
+
 if __name__ == "__main__":
     call = sys.argv[0]
     a = argparse.ArgumentParser(description='luanti map v29 inspection tool'
@@ -1159,6 +1208,9 @@ if __name__ == "__main__":
      $ {call} --radius 0 /dev/shm/server_*_30002/map.sqlite \
         --colors ../mineclonia.upstream/tools/colors.txt \
         --png map-0-0-0-9.png
+     $ {call} --radius 0 /dev/shm/server_*_30002/map.sqlite \
+        --colors ../mineclonia.upstream/mods/ITEMS/mcl_maps/colors.json \
+        --png map-0-0-0-9.png
     """)
     a.add_argument('-v', '--verbose', action='store_true', help="show info messages")
     a.add_argument('-d', '--debug', action='store_true', help="show debug and info messages")
@@ -1170,8 +1222,7 @@ if __name__ == "__main__":
 
     a.add_argument('--min-node-pos', help=f"min. node position (i.e.: ,-62,)")
     a.add_argument('--max-node-pos', help=f"max. node position (i.e.: ,160,)")
-    a.add_argument('--colors', type=argparse.FileType('r'), help=f"colors.txt")
-    a.add_argument('--png', help=f"map-<NODE.y>-<X>-<Z>-9.png")
+    a.add_argument('--colors', type=argparse.FileType('r'), help=f"path to colors.txt or colors.json")
 
     g = a.add_argument_group("query options")
     x = g.add_mutually_exclusive_group()
@@ -1181,6 +1232,8 @@ if __name__ == "__main__":
     x.add_argument('--object', help="find object by name")
     x.add_argument('--timers', action='store_true', help="list node timers")
     x.add_argument('--view', choices= [ 'y', 'z' ], metavar = "ORDINATE", help="view 2d map at node_pos ordinate 'y' or 'z'")
+    x.add_argument('--png', help=f"map-<NODE.y>-<X>-<Z>-9.png")
+    x.add_argument('--httpd', metavar = "HOST:PORT", help="start as web server")
 
     args = a.parse_args()
 
@@ -1215,20 +1268,12 @@ if __name__ == "__main__":
         map.view_ordinate(args.view)
         sys.exit(0)
     elif args.png:
-        assert args.colors
-        with args.colors as f:
-            colors = { "unknown": (240,0,0) }
-            for line in f:
-                i = line.find('#')
-                if i > -1: line = line[0:i]
-                values = line.split()
-                if len(values) < 4: continue
-                identifier = values[0]
-                is_hex = next((False for c in identifier if c not in "0123456789abcdefABCDEF"), identifier != "")
-                if is_hex: identifier = int(identifier, 16)
-                colors[identifier] = (int(values[1]), int(values[2]), int(values[3]))
-
-        map.png(args.png, colors)
+        map.png(args.png)
+        sys.exit(0)
+    elif args.httpd:
+        m = re.search(r'^([^:]*):(\d+)$', args.httpd)
+        assert m
+        Httpd(map = map, host = m.group(1), port = m.group(2))
         sys.exit(0)
     else:
         #map.get_block_pos_stat()

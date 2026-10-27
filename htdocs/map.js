@@ -1,23 +1,20 @@
 var api_url = "http://127.0.0.1:8080";
+var map_inspect_url = "http://127.0.0.1:8081";
 var ix_size = 256;
 var iy_size = 256;
 var iy_offset = 0; //1;
 
-function u_zoom(l) {
-    var zoom_map =
-        { 1:9   // 256/1 blocks
-        , 2:10  // 256/2 blocks
-        , 4:11
-        , 8:12
-        , 0.5: 8
-        , 0.25: 7
-        , 0.125: 6
-        , 0.0625: 5
-        , 0.03125: 4
-        };
-
-    return (zoom_map[l] || 12);
-}
+var zoom_args =
+    { 1:9   // 256/1 blocks
+    , 2:10  // 256/2 blocks
+    , 4:11
+    , 8:12
+    , 0.5: 8
+    , 0.25: 7
+    , 0.125: 6
+    , 0.0625: 5
+    , 0.03125: 4
+    };
 
 var map =
     { zoom: 1
@@ -211,6 +208,11 @@ window.onload = function () {
         draw_map_center();
     }
 
+    document.getElementById("y").onchange = function() {
+        map.Y = parseInt(this.value);
+        draw_map_center();
+    }
+
     document.getElementById("tool").onchange = function() {
         map.tool = document.getElementById("tool").value;
     }
@@ -330,7 +332,9 @@ function draw_map_center(lazy) {
     map.offset.x = map.center.x - cmap.width  / map.zoom / 2;
     map.offset.z = 0 - map.center.z - cmap.height / map.zoom / 2;
 
-    var f = (map.zoom <= 8) ? 1 : map.zoom / 8
+    var f = (map.zoom <= 8) ? 1 : map.zoom / 8;
+    if (map.Y)
+        f = map.zoom;
 
     ix_size = 256 * f;
     iy_size = 256 * f;
@@ -354,15 +358,23 @@ function draw_map(lazy) {
     var ctx = cmap.getContext("2d");
     //console.log("start");
 
+    var base_url = api_url + "/api/tile/0/";
+    var zoom_arg = zoom_args[map.zoom] || 12;
+
+    if (map.Y) {
+        base_url = map_inspect_url + "/tile/" + map.Y + "/";
+        zoom_arg = 9;
+    }
+
     for (var iy = 0; iy < cmap.height / iy_size; iy ++) {
         for (var ix = 0; ix < cmap.width / ix_size; ix ++) {
             load_map_img
                 ( ix * ix_size
                 , iy * iy_size
-                , api_url + "/api/tile/0/"
+                , base_url
                     + (Math.floor(map.offset.x * map.zoom / ix_size) + ix) + "/"
                     + (Math.floor(map.offset.z * map.zoom / iy_size) + iy) + "/"
-                    + u_zoom(map.zoom)
+                    + zoom_arg
                 );
         }
     }
@@ -505,15 +517,6 @@ function draw_hud() {
         + " Z:" + map.offset.z + "(" + ((map.offset.z-iy_offset) / (iy_size / map.zoom)) + ")"
         ;
 }
-/*
-function draw_hud_center() {
-    var u = api_url + "/#!/map/0/" + u_zoom(map.zoom)
-        + "/" + map.center.x
-        + "/" + (0 - map.center.z);
-    console.log("load", u);
-    document.getElementById("center").value = map.center.x + "," + map.center.z;
-}
-*/
 
 function draw_sel() {
 //    console.log("sel:", sel.start)
@@ -539,7 +542,7 @@ function mousemove(e) {
     var hud = document.getElementById("koord");
     if (map.tool == "move" && mouse.button) {
         // apply delta blocks
-        var f = (map.zoom <= 8) ? 2 : 8; // FIXME: random f
+        var f = (map.zoom <= 1) ? 2 : 8; // FIXME: random f
         map.center.x += Math.round((mouse.last.mx - now.mx) / map.zoom * f);
         map.center.z -= Math.round((mouse.last.my - now.my) / map.zoom * f);
 
