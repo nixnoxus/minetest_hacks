@@ -10,7 +10,7 @@ import sys
 import sqlite3
 import struct
 import zstandard
-from PIL import Image, ImageColor #, ImageDraw, ImageFont
+import importlib
 from aiohttp import web
 
 MAP_BLOCKSIZE = 16
@@ -58,6 +58,73 @@ def dumper(o, level = 0):
                     if e != []: print(" " * (level + 1) + " ".join(e))
                 elif e != None:
                     print(" " * (level + 1) + e)
+
+class module:
+
+    @staticmethod
+    def get(name):
+        if name in sys.modules:
+            return sys.modules[name]
+        else:
+            return importlib.import_module(name)
+
+    @staticmethod
+    def get_one_of(names):
+        for name in names:
+            try:
+                return name, __class__.get(name)
+            except ModuleNotFoundError:
+                continue
+        raise RuntimeError(f"none of the modules were found: {names}")
+
+class Png:
+    supported_modules:list = [ "PIL.Image", "png", "cv2", "imageio" ]
+    module:str = None
+
+    def __init__(self, width:int, heigth:int, border:int = 0):
+        if not __class__.module:
+            __class__.module, cls = module.get_one_of(__class__.supported_modules)
+        else:
+            cls = module.get(__class__.module)
+
+        match __class__.module:
+            case "PIL.Image":
+                ImageColor = module.get("PIL.ImageColor")
+                bgcolor = ImageColor.getrgb("#000000")
+                img = cls.new("RGB", (width + 2 * border, heigth + 2 * border), bgcolor)
+                self.pix = img.load()
+
+                def save(file):
+                    img.save(file)
+
+                def set_rgb(x:int, y:int, rgb:tuple):
+                    self.pix[x, y] = rgb
+            case "png":
+                self.pix=[ [ 0 for x in range(3*(width + 2 * border)) ] for y in range(heigth + 2 * border) ]
+                def save(file):
+                    with open(file, 'wb') as f:
+                        w = cls.Writer(width + 2 * border, heigth + 2 * border, greyscale=False)
+                        w.write(f, self.pix)
+
+                def set_rgb(x:int, y:int, rgb:tuple):
+                    self.pix[y][x*3:x*3+3] = rgb
+            case "cv2" | "imageio":
+                numpy = module.get("numpy")
+                self.pix = numpy.zeros((heigth + 2 * border, width + 2 * border, 3), dtype=numpy.uint8)
+
+                def set_rgb(x:int, y:int, rgb:tuple):
+                    self.pix[y, x] = rgb
+
+        match __class__.module:
+            case "cv2":
+                def save(file):
+                    cls.imwrite(file, cls.cvtColor(self.pix, cls.COLOR_RGB2BGRA), [cls.IMWRITE_PNG_COMPRESSION, 9])
+            case "imageio":
+                def save(file):
+                    cls.imwrite(file, self.pix)
+
+        self.set_rgb = set_rgb
+        self.save = save
 
 class Vec:
     def __init__(self, x=None, y=None, z=None):
@@ -261,6 +328,42 @@ class Timer:
         self.pos = pos
         self.timeout = timeout
         self.elapsed = elapsed
+
+class Colors:
+    def __init__(self, file:argparse.FileType = None):
+        self.colors = \
+            { "unknown": [ 240,0,0 ]
+            , "air": [ 128,196,255 ]
+            }
+        self.unknown_names = []
+        if file:
+            with file as f:
+                if file.name.endswith(".json"):
+                    self.colors |= json.load(f)
+                else:
+                    self.load_colors_txt(f)
+
+    def load_colors_txt(self, f):
+        for line in f:
+            i = line.find('#')
+            if i > -1: line = line[0:i]
+            values = line.split()
+            if len(values) < 4: continue
+            identifier = values[0]
+            is_hex = next((False for c in identifier if c not in "0123456789abcdefABCDEF"), identifier != "")
+            if is_hex: identifier = int(identifier, 16)
+            self.colors[identifier] = [ int(values[1]), int(values[2]), int(values[3]) ]
+
+    def get_node_rgb(self, node:Node):
+        if not node.name in self.colors:
+            if node.name not in self.unknown_names:
+                self.unknown_names.append(node.name)
+            node = Node(name = "unknown", param1 = 0, param2 = 0)
+
+        if type(self.colors[node.name][0]) == list:
+            return tuple(self.colors[node.name][node.param2][0:3])
+        else:
+            return tuple(self.colors[node.name][0:3])
 
 class Block:
     def __init__(self, block_pos, blockdata):
@@ -771,24 +874,7 @@ class Map:
         else:
             self.short_keys = []
 
-        self.colors = \
-            { "unknown": [ 240,0,0 ]
-            , "air": [ 128,196,255 ]
-            }
-        if self.args.colors:
-            with self.args.colors as f:
-                if self.args.colors.name.endswith(".json"):
-                    self.colors |= json.load(f)
-                else:
-                    for line in f:
-                        i = line.find('#')
-                        if i > -1: line = line[0:i]
-                        values = line.split()
-                        if len(values) < 4: continue
-                        identifier = values[0]
-                        is_hex = next((False for c in identifier if c not in "0123456789abcdefABCDEF"), identifier != "")
-                        if is_hex: identifier = int(identifier, 16)
-                        self.colors[identifier] = [ int(values[1]), int(values[2]), int(values[3]) ]
+        self.colors = Colors(self.args.colors)
 
     @staticmethod
     def row2block(row):
@@ -925,13 +1011,9 @@ class Map:
             self.args.max_node_pos = Vec(x_min + width - 1, value, z_min + heigth -1)
 
         border = 0
-        bgcolor = ImageColor.getrgb("#000000")
-        img = Image.new("RGB", (width + 2 * border, heigth + 2 * border), bgcolor)
-        pix = img.load()
+        img = Png(width=width, heigth=heigth, border=border)
 
-        print(f"size {width} {heigth} | offset {x_min} {value} {z_min} | {file}")
-        unknown_names = []
-
+        print(f"size {width} {heigth} | offset {x_min} {value} {z_min} | {file} (via {img.module})")
         for block in self.iter_blocks():
             for ipos in self.iter_block_nodes_2d(block, ordinate, value):
                 node = block.get_node(ipos)
@@ -951,24 +1033,18 @@ class Map:
                                 assert Node.i2v(ipos).z == Node.i2v(i).z
                             node = b.get_node(i)
 
-                if not node.name in self.colors:
-                    if node.name not in unknown_names:
-                        unknown_names.append(node.name)
-                    node = Node(name = "unknown", param1 = 0, param2 = 0)
-
+                rgb = self.colors.get_node_rgb(node)
                 npos = block.vector.node_pos(ipos)
                 x = npos.x - x_min + border
                 z = heigth - 1 - (npos.z - z_min) + border
                 #print(f"pix {npos.x} {npos.z} -> {x} {z}")
-                if type(self.colors[node.name][0]) == list:
-                    pix[x, z] = tuple(self.colors[node.name][node.param2][0:3])
-                else:
-                    pix[x, z] = tuple(self.colors[node.name][0:3])
+
+                img.set_rgb(x, z, rgb)
 
         img.save(file)
 
-        if unknown_names:
-            logging.warning("unknown nodes: %s", unknown_names)
+        if self.colors.unknown_names:
+            logging.warning("unknown nodes: %s", self.colors.unknown_names)
 
     def view_ordinate(self, ordinate:str):
         names = []
@@ -1205,11 +1281,11 @@ if __name__ == "__main__":
      $ {call} --item mcl_nether:netherite_upgrade_template -- ~/.minetest/worlds/mcl-test/map.sqlite
      $ {call} --object mcl_minecarts:minecart -- ~/.minetest/worlds/mcl-test/map.sqlite
      $ {call} --radius 0 /dev/shm/server_*_30002/map.sqlite 0,0,0 --view y
-     $ {call} --radius 0 /dev/shm/server_*_30002/map.sqlite \
-        --colors ../mineclonia.upstream/tools/colors.txt \
+     $ {call} --radius 0 /dev/shm/server_*_30002/map.sqlite \\\
+        --colors ../mineclonia.upstream/tools/colors.txt \\\
         --png map-0-0-0-9.png
-     $ {call} --radius 0 /dev/shm/server_*_30002/map.sqlite \
-        --colors ../mineclonia.upstream/mods/ITEMS/mcl_maps/colors.json \
+     $ {call} --radius 0 /dev/shm/server_*_30002/map.sqlite \\\
+        --colors ../mineclonia.upstream/mods/ITEMS/mcl_maps/colors.json \\\
         --png map-0-0-0-9.png
     """)
     a.add_argument('-v', '--verbose', action='store_true', help="show info messages")
@@ -1223,6 +1299,7 @@ if __name__ == "__main__":
     a.add_argument('--min-node-pos', help=f"min. node position (i.e.: ,-62,)")
     a.add_argument('--max-node-pos', help=f"max. node position (i.e.: ,160,)")
     a.add_argument('--colors', type=argparse.FileType('r'), help=f"path to colors.txt or colors.json")
+    a.add_argument('--png-module', choices=Png.supported_modules, help=f"specify PNG module")
 
     g = a.add_argument_group("query options")
     x = g.add_mutually_exclusive_group()
@@ -1232,7 +1309,7 @@ if __name__ == "__main__":
     x.add_argument('--object', help="find object by name")
     x.add_argument('--timers', action='store_true', help="list node timers")
     x.add_argument('--view', choices= [ 'y', 'z' ], metavar = "ORDINATE", help="view 2d map at node_pos ordinate 'y' or 'z'")
-    x.add_argument('--png', help=f"map-<NODE.y>-<X>-<Z>-9.png")
+    x.add_argument('--png', nargs='+', help=f"map-<NODE.y>-<X>-<Z>-9.png")
     x.add_argument('--httpd', metavar = "HOST:PORT", help="start as web server")
 
     args = a.parse_args()
@@ -1241,6 +1318,8 @@ if __name__ == "__main__":
         logging.basicConfig(level=logging.DEBUG)
     elif args.verbose:
         logging.basicConfig(level=logging.INFO)
+
+    Png.module = args.png_module
 
     data = {}
     if args.json:
@@ -1268,7 +1347,8 @@ if __name__ == "__main__":
         map.view_ordinate(args.view)
         sys.exit(0)
     elif args.png:
-        map.png(args.png)
+        for file in args.png:
+            map.png(file)
         sys.exit(0)
     elif args.httpd:
         m = re.search(r'^([^:]*):(\d+)$', args.httpd)
