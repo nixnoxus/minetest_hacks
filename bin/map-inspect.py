@@ -134,9 +134,11 @@ class Vec:
 
     @staticmethod
     def by_string(string:str):
-        m = re.search(r'^\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*$', string)
+        m = re.search(r'^\s*(-?\d+)?\s*,\s*(-?\d+)?\s*,\s*(-?\d+)?\s*$', string)
         assert m
-        return __class__(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        def int_or_none(i):
+            return int(i) if i != None else None
+        return __class__(int_or_none(m.group(1)), int_or_none(m.group(2)), int_or_none(m.group(3)))
 
     #def __str__(self):
     #    return f"({self.x}, {self.y}, {self.z})"
@@ -899,14 +901,14 @@ class Map:
 
             assert isinstance(v, Vec)
 
-            def add_where_n(col, op, n_str):
-                if n_str == "": return
+            def add_where_n(col, op, n):
+                if n == None: return
                 where_and.append(f"`{col}` {op} ?")
-                args.append(int(n_str))
+                args.append(int(n // MAP_BLOCKSIZE))
 
-            add_where_n("x", op, v.x // MAP_BLOCKSIZE)
-            add_where_n("y", op, v.y // MAP_BLOCKSIZE)
-            add_where_n("z", op, v.z // MAP_BLOCKSIZE)
+            add_where_n("x", op, v.x)
+            add_where_n("y", op, v.y)
+            add_where_n("z", op, v.z)
 
         add_where_v(node_v_min, ">=")
         add_where_v(node_v_max, "<=")
