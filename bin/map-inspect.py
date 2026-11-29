@@ -949,10 +949,9 @@ class Map:
     def get_short_key(self, i:int) -> str:
         return str(self.short_keys[i] if i < len(self.short_keys) else i)
 
-    def dump_node(self, block:Block, pos):
+    def dump_node(self, block:Block, pos, **kwargs):
         v = block.vector.node_pos(pos)
 
-        kwargs = {}
         if len(self.vectors) == 1 and self.vectors[0].pos is not None:
             kwargs["distance"] = { "nodes": v.distance(self.vectors[0].node_pos()) }
 
@@ -1183,7 +1182,7 @@ class Map:
                 b = "_" if i < y_count -1 and y // MAP_BLOCKSIZE != y_sorted[i+1] // MAP_BLOCKSIZE else " "
                 print(fmt_y.format(block_stat[n]['y'][y], y, b, 100 * f, "=" * int(columns_y * f)))
 
-    def _find_node(self, names, var=None, val=None):
+    def _filter_node(self, block, names, var=None, val=None):
         def _by_name(block, id):
             return block.id2name[id] == names
 
@@ -1201,22 +1200,19 @@ class Map:
             else:
                 return val is None or v == val
 
-        for block in self.iter_blocks():
-            for id in filter(lambda id: cb_filter_name(block,id), block.id2name.keys()):
-                for pos in filter(lambda pos: id == block.get_param0(pos), range(0, 4096)):
-                    if var == None or cb_filter_arg(block, id, pos):
-                        yield id, block, pos
-
-    def find_node(self, names, var=None, val=None):
-        for id, block, pos in self._find_node(names, var, val):
-            self.dump_node(block, pos)
+        for id in filter(lambda id: cb_filter_name(block,id), block.id2name.keys()):
+            for pos in filter(lambda pos: id == block.get_param0(pos), range(0, 4096)):
+                if var == None or cb_filter_arg(block, id, pos):
+                    yield id, block, pos
 
     def find_neighbor_node(self, node_name, var=None, val=None):
         ary = []
-        for id, block, pos in self._find_node(node_name, var, val):
-            v = block.get_metadata(pos, var)
-            logging.info("found %s @ %s %s=%s", node_name, block.vector.node_pos(pos), var, v)
-            ary.append(block.vector.node_pos(pos))
+
+        for block in self.iter_blocks():
+            for id, block, pos in self._filter_node(block, node_name, var, val):
+                v = block.get_metadata(pos, var)
+                logging.info("found %s @ %s %s=%s", node_name, block.vector.node_pos(pos), var, v)
+                ary.append(block.vector.node_pos(pos))
 
         pairs = []
         for a in range(0, len(ary)-1):
@@ -1228,13 +1224,25 @@ class Map:
                     })
         dumper({ "neighbors": list(sorted(pairs, key=lambda n: n["distance"])) })
 
-    def find_item(self, item_name):
-        for block in self.iter_blocks():
+    def find(self, item_names = [], node_names = []):
+        def find_items(block):
             for pos in block.inventory.keys():
                 for list in block.inventory[pos].keys():
                     for ary in block.inventory[pos][list]:
-                        if ary and ary[0] == item_name:
-                            self.dump_node(block, pos)
+                        if ary and ary[0] in item_names:
+                            self.dump_node(block, pos, found=ary[0])
+
+        def find_nodes(block):
+            for id, block, pos in self._filter_node(block, node_names):
+                self.dump_node(block, pos)
+
+        funcs = []
+        if node_names: funcs.append(find_nodes)
+        if item_names: funcs.append(find_items)
+
+        for block in self.iter_blocks():
+            for func in funcs:
+                func(block)
 
     def find_object(self, object_name):
         for block in self.iter_blocks():
@@ -1307,7 +1315,7 @@ if __name__ == "__main__":
     x = g.add_mutually_exclusive_group()
     x.add_argument('--spawners', help="find neighboring spawners")
     x.add_argument('--node', nargs='+', help="find node by name regex")
-    x.add_argument('--item', help="find item by name")
+    g.add_argument('--item', nargs='+', help="find item by name")
     x.add_argument('--object', help="find object by name")
     x.add_argument('--timers', action='store_true', help="list node timers")
     x.add_argument('--view', choices= [ 'y', 'z' ], metavar = "ORDINATE", help="view 2d map at node_pos ordinate 'y' or 'z'")
@@ -1337,10 +1345,10 @@ if __name__ == "__main__":
             def cb_value(value):
                 return value.split(" ")[0] == args.spawners
             map.find_neighbor_node("mobs:spawner", "command", cb_value)
-    elif args.node:
-        map.find_node(args.node)
-    elif args.item:
-        map.find_item(args.item)
+    elif args.node or args.item:
+        map.find( node_names = args.node
+                , item_names = args.item
+                )
     elif args.object:
         map.find_object(args.object)
     elif args.timers:
