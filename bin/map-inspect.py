@@ -497,31 +497,48 @@ class Block:
                         self.lines = blob.decode().split("\n")
                         self.l = 0
 
-                    def get(self):
-                        cols = self.lines[self.l].split(" ")
-                        #print("#", self.l, len(self.lines))
-                        #print("#", self.lines[self.l], " -> cols:", cols)
+                    def get_next(self, limit):
+                        cols = self.lines[self.l].split(" ", limit)
                         self.l = self.l +1
                         return cols
 
-                    def get_key(self, key):
-                        cols = self.get()
+                    def get_next_expect(self, key, limit):
+                        cols = self.get_next(limit)
                         assert_eq(cols[0], key)
                         return cols
 
+                class ItemStack:
+                    def __init__(self, name:str, count:int=1, wear:int=0, metadata={}):
+                        self.name = name
+                        self.count = count
+                        self.wear = wear
+                        if type(metadata) == str:
+                            # deserialize
+                            assert metadata.startswith('"\\u0001')
+                            assert metadata.endswith('\\u0003"')
+                            pairs = metadata[7:-7].split('\\u0003')
+                            metadata = {}
+                            for pair in pairs:
+                                key, val = pair.split('\\u0002')
+                                metadata[key] = val
+
+                        assert_eq(type(metadata), dict)
+                        self.metadata = metadata
+
                 inv = Inv(x[0])
                 while inv.l < len(inv.lines) -1:
-                    key, name, count = inv.get_key("List")
-                    key, width = inv.get_key("Width")
+                    key, name, count = inv.get_next_expect("List", 2)
+                    key, width = inv.get_next_expect("Width", 1)
                     self.inventory[pos][name] = []
                     for i in range(0, int(count)):
-                        cols = inv.get()
+                        cols = inv.get_next(4)
                         if cols[0] == "Item":
+                            if len(cols) > 4: cols[4] = ItemStack(*cols[1:]).metadata
                             self.inventory[pos][name].append(cols[1:])
                         else:
                             assert_eq(cols[0], "Empty")
                             self.inventory[pos][name].append(None)
-                    inv.get_key("EndInventoryList")
+                    inv.get_next_expect("EndInventoryList", 0)
 
         #logging.debug(" after metadata [%d] rest %d bytes: %s", self.ptr, len(self.data) - self.ptr, self.data[self.ptr:])
 
