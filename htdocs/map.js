@@ -29,25 +29,25 @@ var map =
         //, { x:0, y:0, z:0, text: "", type: "cluster", name: "" }
         ]
     , cb_draw_map_fin: null
-    , addLabel: ((x, y, z, text, group, min_zoom = 1) => {
+    , addLabel: ((v, text, group) => {
             if (group === undefined)
-                map.labels.push({x:x, y:y, z:z, text:text, type: "poi", min_zoom: min_zoom});
+                map.labels.push({x:v.x, y:v.y, z:v.z, text:text, type: "poi", min_zoom: v.min_zoom});
             else
-                map.labels.push({x:x, y:y, z:z, text:text, type: "group", name:group, min_zoom: min_zoom});
+                map.labels.push({x:v.x, y:v.y, z:v.z, text:text, type: "group", name:group, min_zoom: v.min_zoom});
         })
     , addLabelsPoi: ((ary) => {
             ary.forEach(([x, z, text]) => {
                 map.labels.push({x:x, z:z, text:text, type: "poi"});
             });
         })
-    , addLabelCluster: ((x, y, z, name, max_distance = 16, min_zoom = 1) => {
+    , addLabelCluster: ((v, text, group, max_distance = 16) => {
             max_distance = Math.sqrt((max_distance*max_distance)*2);
 
             function find_cluster(label) {
                 var i = map.labels.length;
                 while (--i >= 0) {
                     var cluster = map.labels[i];
-                    if (cluster && cluster.type == "cluster" && cluster.name == label.text) {
+                    if (cluster && cluster.type == "cluster" && cluster.text == label.text) {
                         // distance
                         var x = cluster.x - label.x;
                         var z = cluster.z - label.z;
@@ -66,17 +66,17 @@ var map =
                 }
                 cluster.x = center(cluster.vectors.map((v) => v.x));
                 cluster.z = center(cluster.vectors.map((v) => v.z));
-                cluster.text = cluster.vectors.length + ' ' + cluster.name;
+                cluster.text = /*cluster.vectors.length + ' ' + */ cluster.text;
 
                 return true;
             }
-            var label = { x:x, y:y, z:z, text:name };
+            var label = { x:v.x, y:v.y, z:v.z, text:text };
             if (! add_cluster(label))
                 map.labels.push(Object.assign(label,
-                    { name: name
+                    { name: group
                     , type: "cluster"
-                    , vectors: [ {x:x, y:y, z:z} ]
-                    , min_zoom: min_zoom
+                    , vectors: [ {x:v.x, y:v.y, z:v.z} ]
+                    , min_zoom: v.min_zoom
                     }));
         })
     , inViewport: ((x,z) => {
@@ -118,6 +118,21 @@ function mxz(e) {
 }
 
 window.onload = function () {
+
+    map.labels = map.labels
+        .sort((a,b) => {
+            if (a.name < b.name)
+                return -1;
+            else if (a.name > b.name)
+                return +1;
+            else if (a.text < b.text)
+                return -1;
+            else if (a.text > b.text)
+                return +1;
+            else
+                return 0;
+         });
+
     var cmap = document.getElementById("cMap");
 
     var c = document.getElementById("c").getBoundingClientRect();
@@ -258,7 +273,9 @@ function draw_poi() {
                 if (! cb_filter(label, index)) return;
                 var opt = document.createElement('option');
                 opt.value = index;
-                opt.innerHTML = (label.text || "")
+                var text = label.text || "";
+                if (label.type == "cluster") text = label.vectors.length + ' ' + text;
+                opt.innerHTML = (text)
                     + " (" + label.x
                     + ((label.y != undefined) ? "," + label.y : "")
                     + "," + label.z
@@ -278,20 +295,13 @@ function draw_poi() {
         poi.appendChild(gen_optgroup({ name: type }, (label, index) => label.type == type));
     });
     var groups = [];
+
     map.labels
         .filter((label, index) => is_group(label))
         .forEach((label, index) => {
             if (! groups.find(g => g.name === label.name)) groups.push(label);
         });
     groups
-        .sort((a,b) => {
-            if (a.name < b.name)
-                return -1;
-            else if (a.label > b.name)
-                return +1;
-            else
-                return 0;
-        })
         .forEach(group => {
             poi.appendChild(gen_optgroup(group, (label, index) =>
                 (is_group(label)
@@ -446,7 +456,9 @@ function draw_labels() {
 
     draw_label = (label, index) => {
         let text = label.text;
+        if (label.type == "cluster") text = label.vectors.length + ' ' + text;
         if (label.y < 0) text += ' y:' + label.y;
+
         ctx.fillText(text, (label.x +1) * map.zoom, (0-label.z) * map.zoom - map.zoom);
         if (label.type == "cluster") {
             label.vectors.forEach(draw_node);
