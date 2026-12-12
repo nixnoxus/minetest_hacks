@@ -37,27 +37,44 @@ def strip_null(o):
 
 def dumper(o, level = 0):
     ary = []
-    for k,v in o.items():
+    ign = []
+
+    def j(k,v):
         if v != None and type(v) not in [ dict, list ]:
             ary.append(k + "=" + str(v))
+            ign.append(k)
+
+    if type(o) == dict:
+        for k,v in o.items():
+            j(k, v)
+    elif type(o) == list:
+        for i in range(len(o)):
+            j(str(i), o[i])
 
     if len(ary):
         print(" " * level + " ".join(ary))
         level +=1
 
-    for k,v in o.items():
+    def p(k,v):
+        if k in ign: return
         if type(v) == dict and v != {}:
             print(" " * level + k + ":")
             dumper(v, level = level + 1)
         elif type(v) == list and v != []:
             print(" " * level + k + ":")
-            for e in v:
-                if type(e) == dict:
-                    if e != {}: dumper(e, level = level + 1)
-                elif type(e) == list:
-                    if e != []: print(" " * (level + 1) + " ".join(e))
-                elif e != None:
-                    print(" " * (level + 1) + e)
+            dumper(v, level = level + 1)
+        elif v != None:
+            print(" " * (level) + k + "=" + str(v))
+        #else:
+        #    print(" " * (level) + k)
+
+    if type(o) == dict:
+        for k,v in o.items():
+            p(k,v)
+    elif type(o) == list:
+        for i in range(len(o)):
+            p(str(i), o[i])
+
 
 class module:
 
