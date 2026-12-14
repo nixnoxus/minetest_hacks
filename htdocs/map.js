@@ -28,6 +28,7 @@ var map =
         //, { x:0, y:0, z:0, text: "", type: "group", name: "" }
         //, { x:0, y:0, z:0, text: "", type: "cluster", name: "" }
         ]
+    , tools: {}
     , cb_draw_map_fin: null
     , addLabel: ((v, text, group) => {
             if (group === undefined)
@@ -79,6 +80,9 @@ var map =
                     , min_zoom: v.min_zoom
                     }));
         })
+    , addTool: ((name, opts = { title: null, onmove: null, onclick: null }) => {
+            map.tools[name] = opts;
+        })
     , inViewport: ((x,z) => {
             return map.offset.x <= x     && x     <= map.offset.x + map.size.x -1
                 && map.offset.z <= (0-z) && (0-z) <= map.offset.z + map.size.z -1
@@ -93,6 +97,7 @@ var sel =
 var mouse =
     { button: 0
     , last: null
+    , init: null
     , d: ""
     };
 
@@ -133,6 +138,13 @@ window.onload = function () {
                 return 0;
          });
 
+    for (let name in map.tools) {
+        var opt = document.createElement('option');
+        opt.value = name;
+        opt.innerHTML = map.tools[name].title || name;
+        tool.appendChild(opt);
+    }
+
     var cmap = document.getElementById("cMap");
 
     var c = document.getElementById("c").getBoundingClientRect();
@@ -150,23 +162,24 @@ window.onload = function () {
     cMap.onmousedown = function(e) {
         //console.log("mouse down " + e.target.id);
 
-        mouse.last = mxz(e);
+        mouse.init = mouse.last = mxz(e);
         mouse.button = 1;
 
         if (mouse.d == "")
             mouse.d = "se";
 
-        if (mouse.d == "se" && map.tool == "select") {
-            sel.start =
-                { bx: mouse.last.bx
-                , bz: mouse.last.bz
-                };
-            sel.end =
-                { bx: mouse.last.bx
-                , bz: mouse.last.bz
-                };
-        }
         if (map.tool == "select") {
+            if (mouse.d == "se") {
+                sel.start =
+                    { bx: mouse.init.bx
+                    , bz: mouse.init.bz
+                    };
+                sel.end =
+                    { bx: mouse.init.bx
+                    , bz: mouse.init.bz
+                    };
+            }
+
             document.getElementById("c").style.cursor = "crosshair";
 
             document.getElementById('koord')
@@ -189,13 +202,19 @@ window.onload = function () {
             mouse.button = 0;
 //            document.getElementById('selection').setAttribute("hidden", "");
             document.getElementById("c").style.cursor = "default";
-            if (map.tool == "move") {
-                draw_map();
-            } else {
-                if (map.tool == "select")
-                    document.getElementById('koord')
-                        .style.backgroundColor = 'rgba(180,180,180, 0.7)';
+            if (map.tool == "select") {
+                document.getElementById('koord')
+                    .style.backgroundColor = 'rgba(180,180,180, 0.7)';
                 draw_map_fin();
+            } else {
+                var now = mxz(e);
+                if (mouse.init.bx == now.bx && mouse.init.bz == now.bz) {
+                    var t = map.tools[map.tool];
+                    if (t && t.onclick) t.onclick(now.bx, now.bz);
+                } else {
+                //    draw_map();
+                    draw_map_fin();
+                }
             }
         }
     }
@@ -552,17 +571,20 @@ function mousemove(e) {
     var now = mxz(e);
 
     var hud = document.getElementById("koord");
-    if (map.tool == "move" && mouse.button) {
-        // apply delta blocks
-        var f = (map.zoom <= 1) ? 2 : 8; // FIXME: random f
-        map.center.x += Math.round((mouse.last.mx - now.mx) / map.zoom * f);
-        map.center.z -= Math.round((mouse.last.my - now.my) / map.zoom * f);
+    if (map.tool == "select") {
+        if (mouse.button) {
+            if (mouse.d.includes("n"))
+                sel.start.bz = now.bz;
+            else if (mouse.d.includes("s"))
+                sel.end.bz = now.bz;
 
-        mouse.last = now;
-//        draw_hud_center();
-        draw_map_center(1);
-    } else if (map.tool == "select") {
-        if (! mouse.button && sel.start) {
+            if (mouse.d.includes("w"))
+                sel.start.bx = now.bx;
+            else if (mouse.d.includes("e"))
+                sel.end.bx = now.bx;
+
+            draw_sel();
+        } else if (sel.start) {
             var d = "";
             if (sel.start.bz == now.bz)
                 d = "n";
@@ -584,19 +606,15 @@ function mousemove(e) {
             mouse.last = now;
         }
 
-        if (mouse.button) {
-            if (mouse.d.includes("n"))
-                sel.start.bz = now.bz;
-            else if (mouse.d.includes("s"))
-                sel.end.bz = now.bz;
+    } else if (mouse.button) { // && map.tool == "move"
+        // apply delta blocks
+        var f = (map.zoom <= 1) ? 2 : 8; // FIXME: random f
+        map.center.x += Math.round((mouse.last.mx - now.mx) / map.zoom * f);
+        map.center.z -= Math.round((mouse.last.my - now.my) / map.zoom * f);
 
-            if (mouse.d.includes("w"))
-                sel.start.bx = now.bx;
-            else if (mouse.d.includes("e"))
-                sel.end.bx = now.bx;
-
-            draw_sel();
-        }
+        mouse.last = now;
+//        draw_hud_center();
+        draw_map_center(1);
     }
     if (sel.start) {
         var xx,zz;
@@ -613,6 +631,12 @@ function mousemove(e) {
         hud.innerHTML = "";
     }
     if (! (map.tool == "select" && mouse.button)) {
+        var t = map.tools[map.tool];
+        if (t && t.onmove) {
+            var text = t.onmove(now.bx, now.bz);
+            if (text) hud.innerHTML += " " + text;
+        }
+
         hud.innerHTML = "X,Z:"
             + now.bx + "," + now.bz
             + " (" + Math.floor(now.bx /16)
@@ -621,3 +645,37 @@ function mousemove(e) {
             ;
     }
 }
+
+function get_origin2d_url(bx, bz) {
+    var zoom_arg = zoom_args[map.zoom] || 12;
+
+    return api_url + "/#/map/0"
+            + "/" + zoom_arg
+            + "/" + Math.floor(bx)
+            + "/" + Math.floor(bz)
+            ;
+}
+
+map.addTool("origin2d",
+    { title: "open origin 2d map"
+    , onmove: get_origin2d_url
+    , onclick: ((bx, bz) => { window.open(get_origin2d_url(bx, bz), 'origin2d').focus(); })
+    });
+
+function get_origin3d_url(bx, bz, by = 0, o = 40) {
+    return api_url + "/#/view"
+            + "/" + Math.floor(bx)
+            + "/" + (by + o)
+            + "/" + Math.floor(bz - o)
+
+            + "/" + Math.floor(bx)
+            + "/" + (by + o - .5)
+            + "/" + Math.floor(bz - o +1)
+            ;
+}
+
+map.addTool("origin3d",
+    { title: "open origin 3d map"
+    , onmove: get_origin3d_url
+    , onclick: ((bx, bz) => { window.open(get_origin3d_url(bx, bz), 'origin3d').focus(); })
+    });
