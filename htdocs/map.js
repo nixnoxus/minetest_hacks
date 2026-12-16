@@ -122,8 +122,18 @@ function mxz(e) {
     return m;
 }
 
-window.onload = function () {
+window.onresize = function(event) {
+    let cmap = document.getElementById("cMap");
+    let r = document.getElementById("c").getBoundingClientRect();
+    cmap.width  = r.width;
+    cmap.height = r.height;
+    if (event.type == "resize") {
+        draw_map_center();
+        draw_poi();
+    }
+}
 
+window.onload = function (event) {
     map.labels = map.labels
         .sort((a,b) => {
             if (a.name < b.name)
@@ -139,21 +149,15 @@ window.onload = function () {
          });
 
     for (let name in map.tools) {
-        var opt = document.createElement('option');
+        let opt = document.createElement('option');
         opt.value = name;
         opt.innerHTML = map.tools[name].title || name;
         tool.appendChild(opt);
     }
 
-    var cmap = document.getElementById("cMap");
+    this.onresize(event);
 
-    var c = document.getElementById("c").getBoundingClientRect();
-//console.log("init " + c.width + " x " + c.height);
-//console.log("ch " + document.height);
-    cmap.width  = c.width;
-    cmap.height = c.height;
-
-    var c = document.getElementById("c");
+    let c = document.getElementById("c");
     c.onmousemove = mousemove;
 
 //    document.getElementById('selection').onmousemove = mousemove;
@@ -207,9 +211,9 @@ window.onload = function () {
                     .style.backgroundColor = 'rgba(180,180,180, 0.7)';
                 draw_map_fin();
             } else {
-                var now = mxz(e);
+                let now = mxz(e);
                 if (mouse.init.bx == now.bx && mouse.init.bz == now.bz) {
-                    var t = map.tools[map.tool];
+                    let t = map.tools[map.tool];
                     if (t && t.onclick) t.onclick(now.bx, now.bz);
                 } else {
                 //    draw_map();
