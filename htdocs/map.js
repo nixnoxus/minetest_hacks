@@ -383,50 +383,52 @@ function draw_map_center(lazy) {
 }
 
 function draw_map(lazy) {
-    var cmap = document.getElementById("cMap");
-    var ctx = cmap.getContext("2d");
+    let cmap = document.getElementById("cMap");
+    let ctx = cmap.getContext("2d");
     //console.log("start");
 
-    var base_url = api_url + "/api/tile/0/";
-    var zoom_arg = zoom_args[map.zoom] || 12;
+    let base_url = api_url + "/api/tile/0/";
+    let zoom_arg = zoom_args[map.zoom] || 12;
 
-    if (map.Y) {
-        base_url = map_inspect_url + "/tile/" + map.Y + "/";
+    if (map.y) {
+        base_url = map_inspect_url + "/tile/" + map.y + "/";
         zoom_arg = 9;
     }
 
-    for (var iy = 0; iy < cmap.height / iy_size; iy ++) {
-        for (var ix = 0; ix < cmap.width / ix_size; ix ++) {
-            load_map_img
+    let a = [];
+    for (let iy = 0; iy < cmap.height / iy_size; iy ++) {
+        for (let ix = 0; ix < cmap.width / ix_size; ix ++) {
+            a.push(load_map_img
                 ( ix * ix_size
                 , iy * iy_size
                 , base_url
                     + (Math.floor(map.offset.x * map.zoom / ix_size) + ix) + "/"
                     + (Math.floor(map.offset.z * map.zoom / iy_size) + iy) + "/"
                     + zoom_arg
-                );
+                ));
         }
     }
+    Promise.all(a);
 }
 
 function load_map_img(x, y, src) {
     wait(+1);
-    var img = new Image();
-    img.src = src;
-    document.getElementById("cMap").getContext("2d")
-        .clearRect(x, y, ix_size, iy_size);
-    img.onload = function () {
-        document.getElementById("cMap").getContext("2d")
-                .drawImage(img, x, y, ix_size, iy_size);
-        if (! wait(-1)) draw_map_fin();
-    }
-/*
-    img.onerror = function () {
-        document.getElementById("cMap").getContext("2d")
-                .clearRect(x, y, ix_size, iy_size);
-        if (! --wait) draw_map_fin();
-    }
-*/
+
+    return new Promise(() => {
+        let img = new Image();
+
+        function cb(event) {
+            let c = document.getElementById("cMap").getContext("2d");
+            c.clearRect(x, y, ix_size, iy_size);
+            if (event.type == "load")
+                c.drawImage(img, x, y, ix_size, iy_size);
+            if (! wait(-1)) draw_map_fin();
+        }
+
+        img.src = src;
+        img.onload = cb;
+        img.onerror = cb;
+    });
 }
 
 function draw_grid() {
