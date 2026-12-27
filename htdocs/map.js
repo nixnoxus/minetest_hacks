@@ -4,6 +4,14 @@ var ix_size = 256;
 var iy_size = 256;
 var iy_offset = 0; //1;
 
+var node_min_zoom =
+    { 'mapserver:label': 1/32
+    };
+
+var node_label_func =
+    { 'mapserver:label': (o) => map.addLabelToGroup(o, o.text + ":" + o.metadata.text, o.text)
+    };
+
 var zoom_args =
     { 1:9   // 256/1 blocks
     , 2:10  // 256/2 blocks
@@ -16,32 +24,44 @@ var zoom_args =
     , 0.03125: 4
     };
 
+var sel =
+    { start: null
+    , end: null
+    };
+
 var map =
     { zoom: 1
     , grid: 0
     , tool: 'move'
     , center: { x:-620, z:0 }
     , offset: { x:null, z:null }
-    , size: {x:null,z:null }
+    , size: { x:null, z:null }
     , labels:
-        [ { x:0, y:null, z:0, text: "spawn", type: "poi" }
-        //, { x:0, y:0, z:0, text: "", type: "group", name: "" }
-        //, { x:0, y:0, z:0, text: "", type: "cluster", name: "" }
+        [ { x:0, y:null, z:0, text: "spawn", type: "group", name: "POI" }
         ]
+    , label_groups: []
     , tools: {}
     , cb_draw_map_fin: null
-    , addLabel: ((v, text, group) => {
-            if (group === undefined)
-                map.labels.push({x:v.x, y:v.y, z:v.z, text:text, type: "poi", min_zoom: v.min_zoom});
-            else
-                map.labels.push({x:v.x, y:v.y, z:v.z, text:text, type: "group", name:group, min_zoom: v.min_zoom});
+    , addLabel: ((label, min_zoom = undefined) => {
+            map.labels.push(label);
+            const group = map.label_groups.find(g => g.name === label.name);
+            if (group) {
+                group.count ++;
+                if (group.min_zoom != min_zoom)
+                    throw "oops: different min_zoom in group: " + group.name;
+            } else {
+                map.label_groups.push({ name:label.name, count:1, min_zoom: min_zoom });
+            }
+        })
+    , addLabelToGroup: ((v, text, group_name = "POI") => {
+            map.addLabel({ x:v.x, y:v.y, z:v.z, text:text, type:"group", name:group_name }
+                , min_zoom = v.min_zoom
+                );
         })
     , addLabelsPoi: ((rows) => {
-            rows.forEach(([x, y, z, text]) => {
-                map.labels.push({x:x, y:y, z:z, text:text, type: "poi"});
-            });
+            rows.forEach(([x, y, z, text]) => map.addLabelToGroup({ x:x, y:y, z:z }, text));
         })
-    , addLabelCluster: ((v, text, group, max_distance = 16) => {
+    , addLabelToCluster: ((v, text, group_name, max_distance = 16) => {
             max_distance = Math.sqrt((max_distance*max_distance)*2);
 
             function find_cluster(label) {
@@ -63,27 +83,48 @@ var map =
                 function center (ary) {
                     let min = Math.min(...ary);
                     return min + ((Math.max(...ary) - min) >> 1);
-                    //return min + Math.round((Math.max(...ary) - min) / 2);
                 }
                 cluster.x = center(cluster.vectors.map((v) => v.x));
                 cluster.z = center(cluster.vectors.map((v) => v.z));
-                cluster.text = /*cluster.vectors.length + ' ' + */ cluster.text;
-
                 return true;
             }
             let label = { x:v.x, y:v.y, z:v.z, text:text };
             if (! add_cluster(label))
-                map.labels.push(Object.assign(label,
-                    { name: group
+                map.addLabel(
+                    { ...label
+                    , name: group_name
                     , type: "cluster"
                     , vectors: [ {x:v.x, y:v.y, z:v.z} ]
-                    , min_zoom: v.min_zoom
-                    }));
+                    }
+                    , min_zoom = v.min_zoom
+                    );
+        })
+    , addNodeLabels: ((obj) => {
+            function get_by_key_or_regex(object, key) {
+                if (key in object) return object[key];
+                for (const k in object)
+                    if (k.startsWith('^') && new RegExp(k).test(key))
+                        return object[k];
+            }
+
+            Object.entries(obj).forEach(([k,o]) => {
+                if (o.found) o.name = o.found;
+                o.min_zoom = (o.name in node_min_zoom) ? node_min_zoom[o.name] : 1;
+                o.text = strip_mod_name(o.name)
+
+                const func = get_by_key_or_regex(node_label_func, o.name);
+                if (! func) {
+                    map.addLabelToGroup(o, o.text, o.text);
+                } else if (o.text = func(o)) {
+                    if (o.text in node_min_zoom) o.min_zoom = node_min_zoom[o.text];
+                    map.addLabelToGroup(o, o.text, o.text);
+                }
+            });
         })
     , addTool: ((name, opts = { title: null, onmove: null, onclick: null }) => {
             map.tools[name] = opts;
         })
-    , getLayer: ((y) => { return "Ground" })
+    , getLayer: ((y) => { return { id: 0, name: "Ground", y: null } })
     , getVector: ((label) => {
             let vector = { ...label };
             if (vector.y === undefined) vector.y = 0;
@@ -95,17 +136,31 @@ var map =
             const v = map.getVector(label);
             if (label.x === undefined && label.z === undefined)
                 return (label.y == (map.y || 0)) && v;
-            else if ( map.getLayer(v.y) == map.getLayer(map.y)
+            else if ( map.getLayer(v.y).id == map.getLayer(map.y).id
                 && map.offset.x <= v.x     && v.x     <= map.offset.x + map.size.x -1
                 && map.offset.z <= (0-v.z) && (0-v.z) <= map.offset.z + map.size.z -1
                 ) return v;
         })
+    , setViewport: ((label) => {
+            if (map.inViewport(label)) {
+                draw_labels();
+            } else {
+                let v = map.getVector(label);
+                if (label.x === undefined && label.z === undefined)
+                   map.y = y.value = label.y;
+                else if (map.getLayer(v.y).id != map.getLayer(map.y).id)
+                   map.y = y.value = map.getLayer(v.y).y;
+                center.value = v.x + "," + v.z;
+                center.onchange();
+            }
+        })
+    , setSelection: ((v1, v2) => {
+            sel.start = v1;
+            sel.end = v2;
+            draw_sel();
+        })
     };
 
-var sel =
-    { start: null
-    , end: null
-    }
 var mouse =
     { button: 0
     , last: null
@@ -141,24 +196,47 @@ window.onresize = function(event) {
     cmap.height = r.height;
     if (event.type == "resize") {
         draw_map_center();
-        draw_poi();
+        //draw_poi();
     }
 }
 
-window.onload = function (event) {
-    map.labels = map.labels
-        .sort((a,b) => {
-            if (a.name < b.name)
-                return -1;
-            else if (a.name > b.name)
-                return +1;
-            else if (a.text < b.text)
-                return -1;
-            else if (a.text > b.text)
-                return +1;
-            else
-                return 0;
-         });
+window.onload = function(event) {
+
+    {
+        const sort_group = ((a,b) => {
+                if (a.name < b.name)
+                    return -1;
+                else if (a.name > b.name)
+                    return +1;
+                else if (a.name == "POI")
+                    return 0;
+            });
+
+        const sort_label = ((a,b) => {
+                if (a.text < b.text)
+                    return -1;
+                else if (a.text > b.text)
+                    return +1;
+                else
+                    return 0;
+            });
+
+        map.label_groups = map.label_groups.sort((a,b) => sort_group(a,b) ?? 0);
+        map.labels       = map.labels.sort((a,b)       => sort_group(a,b) ?? sort_label(a,b));
+
+        let debug_ary = [];
+        for (let group of map.label_groups) {
+            console.log(group);
+            //let z = 2 ** Math.round((group.count ** (1/6)) / 1 -1);
+            //let z = 2 ** Math.round((group.count ** (1/6)) -1) / 2;
+            let z = 2 ** Math.round(group.count ** (1/5)) / 8;
+            //let z = 2 ** Math.round(group.count ** (1/5)) / 16;
+            //debug_ary.push([ group.count, z, group.min_zoom, group.name ]);
+            group.min_zoom ??= z;
+        }
+        if (debug_ary.length)
+            console.log("count:", debug_ary.sort((a, b) => { return b[0] - a[0] }));
+    }
 
     for (let name in map.tools) {
         let opt = document.createElement('option');
@@ -186,14 +264,8 @@ window.onload = function (event) {
 
         if (map.tool == "select") {
             if (mouse.d == "se") {
-                sel.start =
-                    { bx: mouse.init.bx
-                    , bz: mouse.init.bz
-                    };
-                sel.end =
-                    { bx: mouse.init.bx
-                    , bz: mouse.init.bz
-                    };
+                let v = { x: mouse.init.bx, z: mouse.init.bz };
+                map.setSelection({...v}, {...v});
             }
 
             document.getElementById("c").style.cursor = "crosshair";
@@ -201,7 +273,6 @@ window.onload = function (event) {
             document.getElementById('koord')
                 .style.backgroundColor = 'rgba(180,180,180, 0.9)';
 
-            draw_sel();
             mousemove(e);
         } else if (map.tool == "move") {
             document.getElementById("c").style.cursor = "move";
@@ -226,7 +297,7 @@ window.onload = function (event) {
                 let now = mxz(e);
                 if (mouse.init.bx == now.bx && mouse.init.bz == now.bz) {
                     let t = map.tools[map.tool];
-                    if (t && t.onclick) t.onclick(now.bx, now.bz);
+                    if (t && t.onclick) t.onclick(map.getVector({ x: now.bx, z: now.bz, y: map.y || 0 }));
                 } else {
                 //    draw_map();
                     draw_map_fin();
@@ -268,14 +339,7 @@ window.onload = function (event) {
     }
 
     document.getElementById("poi").onchange = function() {
-        if (map.inViewport(map.labels[this.value])) {
-            draw_labels();
-        } else {
-            let v = map.getVector(map.labels[this.value]);
-            map.y = y.value = v.y;
-            center.value = v.x + "," + v.z;
-            center.onchange();
-        }
+        map.setViewport(map.labels[this.value]);
     }
 
     let ary = window.location.hash.substring(1).split("/");
@@ -295,6 +359,15 @@ window.onload = function (event) {
     [ "zoom", "grid", "tool" ].map(id => {
         document.getElementById(id).value = map[id];
     });
+
+    poi.value = undefined;
+    for (let i = 0; i < map.labels.length; i++) {
+        let v = map.inViewport(map.labels[i]);
+        if (v && v.x == map.center.x && v.y == (map.y || 0) && v.z == map.center.z) {
+            poi.value = i;
+            break;
+        }
+    }
 }
 
 function draw_poi() {
@@ -329,40 +402,27 @@ function draw_poi() {
                     + ")";
                 grp.appendChild(opt);
         })
-
         return grp;
     }
 
-    let is_group = label => [ "cluster", "group" ].includes(label.type);
-    let value = parseInt(poi.value);
-
+    const value = parseInt(poi.value);
     while (poi.hasChildNodes()) poi.removeChild(poi.lastChild);
 
-    Array("poi").forEach(type => {
-        poi.appendChild(gen_optgroup({ name: type }, (label, index) => label.type == type));
-    });
-    let groups = [];
-
-    map.labels
-        .filter((label, index) => is_group(label))
-        .forEach((label, index) => {
-            if (! groups.find(g => g.name === label.name)) groups.push(label);
-        });
-    groups
+    map.label_groups
         .forEach(group => {
-            poi.appendChild(gen_optgroup(group, (label, index) =>
-                (is_group(label)
+            const grp = gen_optgroup(group, (label, index) =>
+                ( (group.name == "POI" || map.getLayer(label.y).id == map.getLayer(map.y).id)
                 && label.name == group.name
-                && (label.min_zoom === undefined || label.min_zoom <= map.zoom)
-                )
-            ));
+                && (group.min_zoom === undefined || group.min_zoom <= map.zoom)
+                ));
+            if (grp.hasChildNodes()) poi.appendChild(grp);
         });
+
     poi.value = value;
 }
 
 function wheel(e) {
     let now = mxz(e);
-//    console.log("wheel");
     if (e.deltaY > 0 && map.zoom > 1/32)
         map.zoom /= 2;
     else if (e.deltaY < 0 && map.zoom < 32)
@@ -414,7 +474,7 @@ function draw_map(lazy) {
     let ctx = cmap.getContext("2d");
     //console.log("start");
 
-    let base_url = api_url + "/api/tile/0/";
+    let base_url = api_url + "/api/tile/" + map.getLayer(map.y).id + "/";
     let zoom_arg = zoom_args[map.zoom] || 12;
 
     if (map.y) {
@@ -502,7 +562,7 @@ function draw_labels() {
     draw_node = (v) =>
         ctx.strokeRect(v.x * map.zoom - sub, (0-v.z) * map.zoom - sub, map.zoom,  -map.zoom);
 
-    draw_label = (label, index) => {
+    draw_label = (label) => {
         let text = label.text;
         if (label.type == "cluster") text = label.vectors.length + ' ' + text;
         if (label.y < 0) text += ' y:' + label.y;
@@ -586,10 +646,10 @@ function draw_sel() {
 
     s.borderWidth = ((map.zoom >> 1) || 1) + "px";
 
-    s.left = ((Math.min(sel.start.bx, sel.end.bx) - map.offset.x) * map.zoom) + "px";
-    s.top  = ((Math.min(0-sel.start.bz, 0-sel.end.bz) - map.offset.z) * map.zoom ) + "px";
-    s.width  = (Math.abs((sel.end.bx) - (sel.start.bx)) * map.zoom) + "px";
-    s.height = (Math.abs((sel.end.bz) - (sel.start.bz)) * map.zoom) + "px";
+    s.left = ((Math.min(sel.start.x, sel.end.x) - map.offset.x) * map.zoom) + "px";
+    s.top  = ((Math.min(0-sel.start.z, 0-sel.end.z) - map.offset.z) * map.zoom ) + "px";
+    s.width  = (Math.abs((sel.end.x) - (sel.start.x)) * map.zoom) + "px";
+    s.height = (Math.abs((sel.end.z) - (sel.start.z)) * map.zoom) + "px";
 }
 
 // callbacks
@@ -600,26 +660,26 @@ function mousemove(e) {
     if (map.tool == "select") {
         if (mouse.button) {
             if (mouse.d.includes("n"))
-                sel.start.bz = now.bz;
+                sel.start.z = now.bz;
             else if (mouse.d.includes("s"))
-                sel.end.bz = now.bz;
+                sel.end.z = now.bz;
 
             if (mouse.d.includes("w"))
-                sel.start.bx = now.bx;
+                sel.start.x = now.bx;
             else if (mouse.d.includes("e"))
-                sel.end.bx = now.bx;
+                sel.end.x = now.bx;
 
             draw_sel();
         } else if (sel.start) {
             let d = "";
-            if (sel.start.bz == now.bz)
+            if (sel.start.z == now.bz)
                 d = "n";
-            else if (sel.end.bz == now.bz)
+            else if (sel.end.z == now.bz)
                 d = "s";
 
-            if (sel.start.bx == now.bx)
+            if (sel.start.x == now.bx)
                 d = d + "w";
-            else if (sel.end.bx == now.bx)
+            else if (sel.end.x == now.bx)
                 d = d + "e";
 
             //hud.innerHTML = "X,Z:" + now.bx + "," + now.bz + "[" +d + "]";
@@ -644,10 +704,10 @@ function mousemove(e) {
     if (sel.start) {
         let xx,zz;
         hud.innerHTML = " selected X,Z:"
-            + sel.start.bx + "," + sel.start.bz
-            + "  " +sel.end.bx + "," + sel.end.bz
-            + " (" + (xx = Math.abs(sel.end.bx - sel.start.bx) +1)
-            + "*" + (zz = Math.abs(sel.end.bz - sel.start.bz) +1)
+            + sel.start.x + "," + sel.start.z
+            + "  " +sel.end.x + "," + sel.end.z
+            + " (" + (xx = Math.abs(sel.end.x - sel.start.x) +1)
+            + "*" + (zz = Math.abs(sel.end.z - sel.start.z) +1)
             + "=" + (xx*zz)
             + ",d:" + Math.round(Math.sqrt(xx*xx+zz*zz)*10)/10
             + ")"
@@ -658,7 +718,7 @@ function mousemove(e) {
     if (! (map.tool == "select" && mouse.button)) {
         let t = map.tools[map.tool];
         if (t && t.onmove) {
-            let text = t.onmove(now.bx, now.bz);
+            let text = t.onmove(map.getVector({ x: now.bx, z: now.bz, y: map.y || 0 }));
             if (text) hud.innerHTML += " " + text;
         }
 
@@ -671,36 +731,52 @@ function mousemove(e) {
     }
 }
 
-function get_origin2d_url(bx, bz) {
-    let zoom_arg = zoom_args[map.zoom] || 12;
+// tools
 
-    return api_url + "/#/map/0"
+function get_origin2d_url(v) {
+    let zoom_arg = zoom_args[map.zoom] || 12;
+    return api_url + "/#/map/" + map.getLayer(v.y).id
             + "/" + zoom_arg
-            + "/" + Math.floor(bx)
-            + "/" + Math.floor(bz)
+            + "/" + Math.floor(v.x)
+            + "/" + Math.floor(v.z)
             ;
 }
 
 map.addTool("origin2d",
     { title: "open origin 2d map"
     , onmove: get_origin2d_url
-    , onclick: ((bx, bz) => { window.open(get_origin2d_url(bx, bz), 'origin2d').focus(); })
+    , onclick: (v) => window.open(get_origin2d_url(v), 'origin2d').focus()
     });
 
-function get_origin3d_url(bx, bz, by = 0, o = 40) {
+function get_origin3d_url(v, south_up_offset = 40) {
     return api_url + "/#/view"
-            + "/" + Math.floor(bx)
-            + "/" + (by + o)
-            + "/" + Math.floor(bz - o)
+            + "/" + Math.floor(v.x)
+            + "/" + (v.y + south_up_offset)
+            + "/" + Math.floor(v.z - south_up_offset)
 
-            + "/" + Math.floor(bx)
-            + "/" + (by + o - .5)
-            + "/" + Math.floor(bz - o +1)
+            + "/" + Math.floor(v.x)
+            + "/" + (v.y + south_up_offset - .5)
+            + "/" + Math.floor(v.z - south_up_offset +1)
             ;
 }
 
 map.addTool("origin3d",
     { title: "open origin 3d map"
     , onmove: get_origin3d_url
-    , onclick: ((bx, bz) => { window.open(get_origin3d_url(bx, bz), 'origin3d').focus(); })
+    , onclick: (v, south_up_offset) => window.open(get_origin3d_url(v, south_up_offset), 'origin3d').focus()
     });
+
+// misc shared functions
+
+function include(src) {
+    let s = document.createElement("script");
+
+    s.src = src;
+    document.head.appendChild(s);
+    document.head.removeChild(document.head.lastChild);
+}
+
+function strip_mod_name(name) {
+    let i = name.indexOf(':');
+    return (i >= 0) ? name.substr(i+1) : name;
+}
