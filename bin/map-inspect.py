@@ -11,7 +11,7 @@ import sqlite3
 import struct
 import zstandard
 import importlib
-from aiohttp import web
+from aiohttp import web, ClientSession
 
 MAP_BLOCKSIZE = 16
 
@@ -860,7 +860,7 @@ class Visualize:
 
 class Map:
     def __init__(self, sqlite_file, args):
-        self.db = sqlite3.connect(sqlite_file)
+        self.db = sqlite3.connect(sqlite_file, isolation_level=None)
         self.db.row_factory = sqlite3.Row
         cur = self.db.cursor()
         res = cur.execute("PRAGMA table_info(`blocks`)")
@@ -1291,19 +1291,42 @@ class Map:
 
 
 class Httpd:
-    def __init__(self, map, host, port):
+    def __init__(self, map, host, port, proxy_target):
         self.map = map
+
+        def path_to(*path):
+            return os.path.join(os.path.dirname(__file__), "..", *path)
+
         app = web.Application()
+        if proxy_target:
+            self.proxy_target = proxy_target
+            print("enable proxy for", self.proxy_target + '/api/')
+
+            async def on_startup(app: web.Application):
+                self.client_session = ClientSession()
+
+            async def on_cleanup(app: web.Application):
+                await self.client_session.close()
+
+            app.on_startup.append(on_startup)
+            app.on_cleanup.append(on_cleanup)
+
+            app.router.add_route("GET", "/api/{tail:.*}", self.proxy_handler)
 
         app.add_routes(\
             [ web.get(r'/', self.index)
             , web.get(r'/tile/{y:-?\d+}/{x:-?\d+}/{z:-?\d+}/9', self.tile)
-            , web.static(r'/', os.path.join(os.path.dirname(__file__), "..", "htdocs"))
+            , web.static(r'/var/', path_to("var"))
+            , web.static(r'/', path_to("htdocs"))
+            #, web.get(r'/{file:[^/]+}', self.file)
             ])
         web.run_app(app, host=host, port=port)
 
     async def index(self, request):
         raise web.HTTPFound('/map.html')
+
+    #async def file(self, request):
+    #    return web.FileResponse(path = os.path.join("htdocs", request.match_info['file']))
 
     async def tile(self, request):
         r = request.match_info
@@ -1311,8 +1334,34 @@ class Httpd:
         if not os.path.isfile(file):
             self.map.png(file, ray=False)
 
-        with open(file, mode="rb") as f:
-            return web.Response(content_type="image/png", body=f.read())
+        return web.FileResponse(path = file)
+        #with open(file, mode="rb") as f:
+        #    return web.Response(content_type="image/png", body=f.read())
+
+    async def proxy_handler(self, request: web.Request) -> web.Response:
+        print("proxy", request.path_qs)
+
+        # Filter headers that should not be forwarded directly
+        def clean_headers(headers):
+            return { k: v for k, v in headers.items() if k.lower() not in [
+                "connection", "keep-alive", "proxy-authenticate",
+                "proxy-authorization", "te", "trailers",
+                "transfer-encoding", "upgrade", "host", "content-length"
+                ]
+            }
+
+        async with self.client_session.request \
+            ( method  = request.method
+            , url     = self.proxy_target + request.path_qs
+            , headers = clean_headers(request.headers)
+            , data    = await request.read()
+            , allow_redirects = False
+            ) as res:
+            return web.Response \
+                ( status  = res.status
+                , headers = clean_headers(res.headers)
+                , body    = await res.read()
+                )
 
 if __name__ == "__main__":
     call = sys.argv[0]
@@ -1355,6 +1404,7 @@ if __name__ == "__main__":
     x.add_argument('--view', choices= [ 'y', 'z' ], metavar = "ORDINATE", help="view 2d map at node_pos ordinate 'y' or 'z'")
     x.add_argument('--png', nargs='+', help=f"map-<NODE.y>-<X>-<Z>-9.png")
     x.add_argument('--httpd', metavar = "HOST:PORT", help="start as web server")
+    a.add_argument('--proxy-target', metavar = "BASE_URL", help="enable proxy to BASE_URL")
 
     args = a.parse_args()
 
@@ -1397,7 +1447,7 @@ if __name__ == "__main__":
     elif args.httpd:
         m = re.search(r'^([^:]*):(\d+)$', args.httpd)
         assert m
-        Httpd(map = map, host = m.group(1), port = m.group(2))
+        Httpd(map = map, host = m.group(1), port = m.group(2), proxy_target = args.proxy_target)
         sys.exit(0)
     else:
         #map.get_block_pos_stat()
