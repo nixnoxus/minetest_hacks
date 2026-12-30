@@ -45,8 +45,8 @@ Object.entries(
 
 // setup tools
 
-const NETHER_MIN = -29067;
-const NETHER_SEA = NETHER_MIN + 31;
+const NETHER_MIN = -29067 -5;
+const NETHER_SEA = NETHER_MIN + 31 +5;
 const NETHER_MAX = NETHER_MIN + 128;
 const NETHER_SCALE = 8;
 const PORTAL_LINK_DISTANCE =
@@ -54,25 +54,28 @@ const PORTAL_LINK_DISTANCE =
     , "Nether": 16
     };
 
+const getLayer = map.getLayer;
 map.getLayer = ((y) => {
-    if (NETHER_MIN <= (y || 0) && (y || 0) <= NETHER_MAX)
-        return { id: 1, name: "Nether", y: NETHER_SEA };
+    const layer = getLayer(y);
+    if (y === undefined) y = map.y ?? layer.y ?? layer.from * MAP_BLOCKSIZE;
+    if (NETHER_MIN <= y && y <= NETHER_MAX)
+        return { ...layer, dimension: "Nether" };
     else
-        return { id: 0, name: "Overworld", y: null };
+        return { ...layer, dimension: "Overworld" };
 });
 
 function get_target_vector(v, target = null) {
     const layer = map.getLayer(v.y);
-    if (layer.name == "Overworld" && (target || "Nether") == "Nether")
+    if (layer.dimension == "Overworld" && (target || "Nether") == "Nether")
         return map.getVector({ target: "Nether"
             , x: Math.floor(v.x / NETHER_SCALE + .5)
             , z: Math.floor(v.z / NETHER_SCALE + .5)
             , y: NETHER_SEA
             });
-    else if (layer.name == "Nether" && (target || "Overworld") == "Overworld")
+    else if (layer.dimension == "Nether" && (target || "Overworld") == "Overworld")
         return map.getVector({ target: "Overworld", x: v.x * NETHER_SCALE, z: v.z * NETHER_SCALE, y: 0 });
     else
-        return map.getVector({ target: layer.name, x: v.x, z: v.z, y: v.y });
+        return map.getVector({ target: layer.dimension, x: v.x, z: v.z, y: v.y });
 }
 
 function get_target_string(v, target = null) {
@@ -82,11 +85,11 @@ function get_target_string(v, target = null) {
 
 function select_portal_range(v) {
     map.setSelection
-        (   { x: v.x - PORTAL_LINK_DISTANCE[map.getLayer(v.y).name]
-            , z: v.z - PORTAL_LINK_DISTANCE[map.getLayer(v.y).name]
+        (   { x: v.x - PORTAL_LINK_DISTANCE[map.getLayer(v.y).dimension]
+            , z: v.z - PORTAL_LINK_DISTANCE[map.getLayer(v.y).dimension]
             }
-        ,   { x: v.x + PORTAL_LINK_DISTANCE[map.getLayer(v.y).name]
-            , z: v.z + PORTAL_LINK_DISTANCE[map.getLayer(v.y).name]
+        ,   { x: v.x + PORTAL_LINK_DISTANCE[map.getLayer(v.y).dimension]
+            , z: v.z + PORTAL_LINK_DISTANCE[map.getLayer(v.y).dimension]
             }
         );
 }
@@ -116,8 +119,10 @@ map.addTool("nether_portal_target_range",
     { title: "show nether portal target range"
     , onmove: (v) => get_target_string(v)
     , onclick: ((v) => {
+            //console.log("source v:", v, "layer", map.getLayer(v.y));
             v = get_target_vector(v);
-            map.setViewport(v);
+            //console.log("target v:", v, "layer", map.getLayer(v.y));
+            map.setViewport(v, force=true);
             select_portal_range(v)
         })
     });

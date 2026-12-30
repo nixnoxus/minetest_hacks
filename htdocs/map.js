@@ -3,6 +3,7 @@ var map_inspect_url = "http://127.0.0.1:8081";
 var ix_size = 256;
 var iy_size = 256;
 var iy_offset = 0; //1;
+var MAP_BLOCKSIZE = 16;
 
 var node_min_zoom =
     { 'mapserver:label': 1/32
@@ -29,6 +30,8 @@ var sel =
     , end: null
     };
 
+const default_layer = { id: 0, name: "Ground", dimension: "default", y: null };
+
 var map =
     { zoom: 1
     , grid: 0
@@ -36,8 +39,10 @@ var map =
     , center: { x:-620, z:0 }
     , offset: { x:null, z:null }
     , size: { x:null, z:null }
+    , layers: [ { ...default_layer } ]
+    , layer: { ...default_layer }
     , labels:
-        [ { x:0, y:null, z:0, text: "spawn", type: "group", name: "POI" }
+        [ { x:0, y:0, z:0, text: "spawn", type: "group", name: "POI" }
         ]
     , label_groups: []
     , tools: {}
@@ -121,13 +126,21 @@ var map =
                 }
             });
         })
-    , addTool: ((name, opts = { title: null, onmove: null, onclick: null }) => {
+    , addTool: ((name, opts = { title: null, onmove: null, onclick: null, cb: null }) => {
             map.tools[name] = opts;
         })
-    , getLayer: ((y) => { return { id: 0, name: "Ground", y: null } })
+    , getLayer: ((y) => {
+            if (y === undefined) return map.layer;
+            y ||= 0;
+            const map_block_y = Math.floor(y / MAP_BLOCKSIZE);
+            const layer = map.layers.find((l) => l.from <= map_block_y && map_block_y <= l.to);
+            return layer ?? ((y == 0) ? default_layer: { dimension: "y:"+y, y:y });
+        })
     , getVector: ((label) => {
             let vector = { ...label };
-            if (vector.y === undefined) vector.y = 0;
+            if (vector.y === undefined)
+                vector.y = map.y ?? map.layer.y ?? map.layer.from * MAP_BLOCKSIZE;
+            vector.y ||= 0;
             if (vector.x === undefined) vector.x = map.center.x;
             if (vector.z === undefined) vector.z = map.center.z;
             return vector;
@@ -136,22 +149,41 @@ var map =
             const v = map.getVector(label);
             if (label.x === undefined && label.z === undefined)
                 return (label.y == (map.y || 0)) && v;
-            else if ( map.getLayer(v.y).id == map.getLayer(map.y).id
+            else if (map.getLayer(v.y).dimension == map.getLayer().dimension
                 && map.offset.x <= v.x     && v.x     <= map.offset.x + map.size.x -1
                 && map.offset.z <= (0-v.z) && (0-v.z) <= map.offset.z + map.size.z -1
                 ) return v;
         })
-    , setViewport: ((label) => {
-            if (map.inViewport(label)) {
+    , setViewport: ((label, force=false) => {
+            if (!force && map.inViewport(label)) {
                 draw_labels();
             } else {
                 let v = map.getVector(label);
-                if (label.x === undefined && label.z === undefined)
-                   map.y = y.value = label.y;
-                else if (map.getLayer(v.y).id != map.getLayer(map.y).id)
-                   map.y = y.value = map.getLayer(v.y).y;
+                /*
+                console.log("map.y:", map.y, "v:", map.getVector().y
+                    , "v.y:", v.y, "label.y:", label.y
+                    , "force:", force
+                    , "dim:", map.getLayer().dimension, "->", map.getLayer(v.y).dimension
+                    );
+                */
+                if (force || v.y != map.getVector().y) {
+                    map.layer = map.getLayer(v.y);
+                    //console.log("set layer:", map.layer);
+
+                    if (map.layer.id === undefined || (label.x === undefined && label.z === undefined)) {
+                        map.y = y.value = v.y
+                        //console.log("set y:",map.y);
+                        force = false;
+                    } else {
+                        if (map.y != v.y) force = true;
+                    }
+                    if (force) map.y = y.value = null;
+                    //console.log("map.y:", map.y, "y.value:", y.value);
+                }
                 center.value = v.x + "," + v.z;
+                //console.log("set center:", center.value, "layer:", map.layer);
                 center.onchange();
+                draw_poi();
             }
         })
     , setSelection: ((v1, v2) => {
@@ -202,6 +234,7 @@ window.onresize = function(event) {
 
 window.onload = function(event) {
 
+    // labels
     {
         const sort_group = ((a,b) => {
                 if (a.name < b.name)
@@ -226,7 +259,6 @@ window.onload = function(event) {
 
         let debug_ary = [];
         for (let group of map.label_groups) {
-            console.log(group);
             //let z = 2 ** Math.round((group.count ** (1/6)) / 1 -1);
             //let z = 2 ** Math.round((group.count ** (1/6)) -1) / 2;
             let z = 2 ** Math.round(group.count ** (1/5)) / 8;
@@ -238,12 +270,16 @@ window.onload = function(event) {
             console.log("count:", debug_ary.sort((a, b) => { return b[0] - a[0] }));
     }
 
-    for (let name in map.tools) {
+    // tools
+    map.addTool = ((name, opts = { title: null, onmove: null, onclick: null, cb: null }) => {
+        map.tools[name] = opts;
         let opt = document.createElement('option');
         opt.value = name;
         opt.innerHTML = map.tools[name].title || name;
-        tool.appendChild(opt);
-    }
+        document.getElementById("tool").appendChild(opt);
+    });
+
+    for (let name in map.tools) map.addTool(name, map.tools[name]);
 
     this.onresize(event);
 
@@ -297,9 +333,8 @@ window.onload = function(event) {
                 let now = mxz(e);
                 if (mouse.init.bx == now.bx && mouse.init.bz == now.bz) {
                     let t = map.tools[map.tool];
-                    if (t && t.onclick) t.onclick(map.getVector({ x: now.bx, z: now.bz, y: map.y || 0 }));
+                    if (t && t.onclick) t.onclick(map.getVector({ x: now.bx, z: now.bz }));
                 } else {
-                //    draw_map();
                     draw_map_fin();
                 }
             }
@@ -334,39 +369,66 @@ window.onload = function(event) {
         draw_map_center();
     }
 
-    document.getElementById("tool").onchange = function() {
-        map.tool = document.getElementById("tool").value;
+    document.getElementById("tool").onchange = function(e) {
+        let t = map.tools[this.value];
+        if (t && t.cb) this.value = t.cb(this.value) ?? map.tool;
+        map.tool = this.value;
     }
 
     document.getElementById("poi").onchange = function() {
         map.setViewport(map.labels[this.value]);
     }
 
-    let ary = window.location.hash.substring(1).split("/");
-    if (ary.length >= 1) {
-        map.zoom = parseFloat(ary[0]) || 1;
-        if (ary.length >= 4) {
-            if (map.y = parseInt(ary[2])) document.getElementById("y").value = map.y;
-            map.center.x = parseInt(ary[1]) || 0;
-            map.center.z = parseInt(ary[3]) || 0;
+    // layers
+    async function load_json(url) {
+        const response = await fetch(url);
+        if (response.ok) return await response.json();
+    }
+
+    async function load_layers() {
+        const data = await load_json(window.location.origin + "/api/config");
+        if (! data) return;
+        for (let layer of data.layers) {
+            map.layers[layer.id] = { ...layer, dimension: layer.name };
+            map.addTool("layer_" + layer.id,
+                { title: "switch to: " + layer.name
+                , cb: (tool) => map.setViewport({x:0,y:layer.from * MAP_BLOCKSIZE, z:0}, force=true)
+                });
+        }
+        init_layers();
+    }
+
+    function init_layers() {
+        const ary = window.location.hash.substring(1).split("/").map(i => parseInt(i));
+        if (ary.length) {
+            const layer = map.layers.find((l) => l.id == (ary[0] || 0));
+            map.zoom = Object.keys(zoom_args).find(k => zoom_args[k] === ary[1]) || 1;
+            map.center.x = ary[2] || 0;
+            map.center.z = ary[3] || 0;
+            if (! isNaN(ary[4])) document.getElementById("y").value = map.y = ary[4];
+            if (layer) map.layer = layer;
+        }
+        map.layer = map.getLayer();
+        draw_map_center();
+        draw_poi();
+
+        // set current values
+        [ "zoom", "grid", "tool" ].map(id => document.getElementById(id).value = map[id]);
+
+        // select poi label
+        for (let i = 0; i < map.labels.length; i++) {
+            let v = map.inViewport(map.labels[i]);
+            if (v && v.x == map.center.x && v.y == (map.y || 0) && v.z == map.center.z) {
+                poi.value = i;
+                break;
+            }
         }
     }
 
-    draw_map_center();
-    draw_poi();
-
-    // set current values
-    [ "zoom", "grid", "tool" ].map(id => {
-        document.getElementById(id).value = map[id];
-    });
-
-    poi.value = undefined;
-    for (let i = 0; i < map.labels.length; i++) {
-        let v = map.inViewport(map.labels[i]);
-        if (v && v.x == map.center.x && v.y == (map.y || 0) && v.z == map.center.z) {
-            poi.value = i;
-            break;
-        }
+    if (window.location.protocol != "file:") {
+        load_layers(); // async
+    } else {
+        init_layers();
     }
 }
 
@@ -411,7 +473,7 @@ function draw_poi() {
     map.label_groups
         .forEach(group => {
             const grp = gen_optgroup(group, (label, index) =>
-                ( (group.name == "POI" || map.getLayer(label.y).id == map.getLayer(map.y).id)
+                ( (group.name == "POI" || map.getLayer(label.y).dimension == map.getLayer().dimension)
                 && label.name == group.name
                 && (group.min_zoom === undefined || group.min_zoom <= map.zoom)
                 ));
@@ -474,10 +536,10 @@ function draw_map(lazy) {
     let ctx = cmap.getContext("2d");
     //console.log("start");
 
-    let base_url = api_url + "/api/tile/" + map.getLayer(map.y).id + "/";
+    let base_url = api_url + "/api/tile/" + map.getLayer().id + "/";
     let zoom_arg = zoom_args[map.zoom] || 12;
 
-    if (map.y) {
+    if (map.y != undefined) {
         base_url = map_inspect_url + "/tile/" + map.y + "/";
         zoom_arg = 9;
     }
@@ -633,7 +695,7 @@ function draw_hud() {
         + " X:" + map.offset.x + "(" + (map.offset.x / (ix_size / map.zoom)) + ")"
         + " Z:" + map.offset.z + "(" + ((map.offset.z-iy_offset) / (iy_size / map.zoom)) + ")"
         ;
-    window.location.hash = "#" + [ map.zoom, map.center.x, map.y || "", map.center.z ].join("/");
+    window.location.hash = "#" + [ map.layer.id ?? "", zoom_args[map.zoom], map.center.x, map.center.z, map.y ?? "" ].join("/");
 }
 
 function draw_sel() {
@@ -718,14 +780,15 @@ function mousemove(e) {
     if (! (map.tool == "select" && mouse.button)) {
         let t = map.tools[map.tool];
         if (t && t.onmove) {
-            let text = t.onmove(map.getVector({ x: now.bx, z: now.bz, y: map.y || 0 }));
+            let text = t.onmove(map.getVector({ x: now.bx, z: now.bz }));
             if (text) hud.innerHTML += " " + text;
         }
-
-        hud.innerHTML = "X,Z:"
-            + now.bx + "," + now.bz
-            + " (" + Math.floor(now.bx /16)
-            + "," + Math.floor((now.bz -iy_offset) /16)
+        //const layer = map.getLayer();
+        hud.innerHTML = map.layer.dimension + ' [' + map.layer.id + ": " + map.layer.name + '] '
+            //+ layer.dimension + '[' + layer.id + '] '
+            + "X,Z:" + now.bx + "," + now.bz
+            + " (" + Math.floor(now.bx / MAP_BLOCKSIZE)
+            + "," + Math.floor((now.bz -iy_offset) / MAP_BLOCKSIZE)
             + ")" + hud.innerHTML
             ;
     }
@@ -773,7 +836,7 @@ function include(src) {
 
     s.src = src;
     document.head.appendChild(s);
-    document.head.removeChild(document.head.lastChild);
+    //document.head.removeChild(document.head.lastChild);
 }
 
 function strip_mod_name(name) {
